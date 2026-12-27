@@ -11,11 +11,12 @@
 
 import { builtinByName } from "./builtins";
 import { configYaml, moduleFileYaml, resolveTag, VOID_TAGS, yaml } from "./foling";
-import { frameDeclarations, isFree, mergeCss, moduleDeclarations, parentContext, type ParentContext } from "./layout";
-import { screenKeys, screenSwitchCss } from "./screens";
+import { boxDeclarations, boxedModuleDeclarations, frameDeclarations, isFree, mergeCss, moduleDeclarations, parentContext, type ParentContext } from "./layout";
+import { hasPageOverlay } from "./masks";
+import { pageKeys, screenKeys, screenSwitchCss } from "./screens";
 import { shapeSnapshot } from "./shapes";
 import { deepClone, displayName } from "./tree";
-import type { FolingModuleDef, FolingNodeConfig, FolingSnapshot, FrameNode, LayoutNode, ModuleNode, OutputFile, Project, ShapeNode } from "./types";
+import type { FolingModuleDef, FolingNodeConfig, FolingSnapshot, FrameNode, LayoutNode, ModuleNode, OutputFile, Project, Screen, ShapeNode } from "./types";
 
 export const HTFL_RESET_CSS = `/* HTFL default reset (toggle via VIEW > CSS リセット) */
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -77,6 +78,8 @@ export type BuildOptions = {
   annotate?: boolean;
   /** Rewrite `images/…` references (e.g. to data URLs for previews). */
   resolveAsset?: (src: string) => string;
+  /** E-books: one page on its own (canvas, EPUB) instead of all pages stacked. */
+  singlePage?: boolean;
 };
 
 export function moduleDefinition(project: Project, name: string): FolingModuleDef | null {
@@ -95,20 +98,36 @@ function withAttributes(config: FolingNodeConfig, extra: Record<string, string>)
   return { ...config, attributes: { ...(config.attributes ?? {}), ...extra } };
 }
 
-export function baseCss(project: Project, keys: Record<string, string>, screens = project.screens): string {
+/** E-book pages stacked in one HTML document; printing gives one sheet (or PDF page) per page. */
+function bookCss(screens: Screen[]): string[] {
+  const first = screens[0];
+  return [
+    "/* E-book pages: stacked on screen, one sheet per page when printed or saved as PDF. */",
+    ".lm-screen { position: relative; margin: 0 auto; }",
+    ".lm-screen + .lm-screen { margin-top: 24px; }",
+    ...(first ? [`@page { size: ${first.canvasWidth}px ${first.canvasHeight}px; margin: 0; }`] : []),
+    "@media print { .lm-screen { break-after: page; break-inside: avoid; print-color-adjust: exact; -webkit-print-color-adjust: exact; } .lm-screen + .lm-screen { margin-top: 0; } }",
+  ];
+}
+
+export function baseCss(project: Project, keys: Record<string, string>, screens = project.screens, singlePage = false): string {
   const lines = [
     "/* LandMs base: theme variables come from htfl.yaml (variables). */",
     ":root { --lm-ink: $colorInk; --lm-paper: $colorPaper; --lm-accent: $colorAccent; }",
     'body { font-family: system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Yu Gothic UI", "Noto Sans JP", sans-serif; line-height: 1.6; color: var(--lm-ink); background: var(--lm-paper); -webkit-font-smoothing: antialiased; }',
     ".lm-screen { min-width: 0; }",
     "/* Shapes drawn on the canvas (rectangles, ellipses, lines, text, images). */",
-    ".lm-shape { box-sizing: border-box; }",
+    ".lm-shape, .lm-box { box-sizing: border-box; }",
     ".lm-shape-link { color: inherit; text-decoration: inherit; }",
     ".lm-text-lines > span { display: block; }",
     '.lm-text-lines > span:empty::before { content: "\\200b"; }',
   ];
-  const switching = screenSwitchCss(screens, keys);
-  if (switching) lines.push(switching);
+  if (project.book) {
+    if (!singlePage) lines.push(...bookCss(screens));
+  } else {
+    const switching = screenSwitchCss(screens, keys);
+    if (switching) lines.push(switching);
+  }
   return `${lines.join("\n")}\n`;
 }
 
@@ -117,7 +136,7 @@ export function buildHtflTree(project: Project, options: BuildOptions = {}): Htf
   const ids = new WeakMap<FolingSnapshot, string>();
   const used: FolingModuleDef[] = [];
   const usedNames = new Set<string>();
-  const keys = screenKeys(project.screens);
+  const keys = project.book ? pageKeys(project.screens) : screenKeys(project.screens);
   const screens = options.screenIds ? project.screens.filter((screen) => options.screenIds!.includes(screen.id)) : project.screens;
 
   const rewriteAssets = (node: FolingSnapshot) => {
@@ -139,20 +158,30 @@ export function buildHtflTree(project: Project, options: BuildOptions = {}): Htf
       used.push(def);
     }
     const snapshot = deepClone(module.snapshot);
-    snapshot.config = { ...snapshot.config, css: mergeCss(snapshot.config.css, moduleDeclarations(module, parent)) || undefined };
+    const box = module.box;
+    const overlay = hasPageOverlay(def, module.snapshot);
+    const own = box ? boxedModuleDeclarations(module, box, parent) : moduleDeclarations(module, parent, { overlay });
+    snapshot.config = { ...snapshot.config, css: mergeCss(snapshot.config.css, own) || undefined };
     if (options.annotate) {
       const tag = (node: FolingSnapshot, path: number[]) => {
         node.config = withAttributes(node.config, { "data-lm-el": `${module.id}:${path.join(".")}` });
         node.children.forEach((child, index) => tag(child, [...path, index]));
       };
       tag(snapshot, []);
-      snapshot.config = withAttributes(snapshot.config, { "data-lm-node": module.id, "data-lm-kind": "module" });
     }
-    markFree(snapshot, parent);
     rewriteAssets(snapshot);
-    labels.set(snapshot, slug(module.module) || "module");
-    ids.set(snapshot, module.id);
-    return snapshot;
+    const label = slug(module.module) || "module";
+    labels.set(snapshot, label);
+    let outer = snapshot;
+    if (box) {
+      const css = boxDeclarations(module, box, parent, { overlay }).join("\n");
+      outer = { name: "div", config: { classes: ["lm-box"], css }, children: [snapshot] };
+      labels.set(outer, `${label}-box`);
+    }
+    if (options.annotate) outer.config = withAttributes(outer.config, { "data-lm-node": module.id, "data-lm-kind": "module", ...(box ? { "data-lm-box": "" } : {}) });
+    markFree(outer, parent);
+    ids.set(outer, module.id);
+    return outer;
   };
 
   const shapeNodeSnapshot = (shape: ShapeNode, parent: ParentContext): FolingSnapshot => {
@@ -180,6 +209,7 @@ export function buildHtflTree(project: Project, options: BuildOptions = {}): Htf
         "data-lm-node": frame.id,
         "data-lm-kind": "frame",
         ...(isFree(frame) ? { "data-lm-layout": "free" } : {}),
+        ...(frame.slot ? { "data-lm-slot": "" } : {}),
         ...(children.length ? {} : { "data-lm-empty": "" }),
       });
     }
@@ -194,10 +224,15 @@ export function buildHtflTree(project: Project, options: BuildOptions = {}): Htf
     node.kind === "frame" ? frameSnapshot(node, parent) : node.kind === "shape" ? shapeNodeSnapshot(node, parent) : moduleSnapshot(node, parent);
 
   const roots = screens.map((screen) => {
-    const snapshot = frameSnapshot({ ...screen.root, tag: "div", anchor: "" }, null, {
+    const snapshot = frameSnapshot({ ...screen.root, tag: "div", anchor: project.book ? keys[screen.id] : "" }, null, {
       classes: ["lm-screen"],
       attributes: { "data-screen": keys[screen.id] },
     });
+    // A page has a fixed size and never grows with its content.
+    if (project.book) {
+      const page = [`width: ${screen.canvasWidth}px;`, `min-height: ${screen.canvasHeight}px;`, `height: ${screen.canvasHeight}px;`, "overflow: hidden;"];
+      snapshot.config = { ...snapshot.config, css: mergeCss(snapshot.config.css, page) };
+    }
     labels.set(snapshot, keys[screen.id]);
     return snapshot;
   });
@@ -221,7 +256,7 @@ export function buildHtflTree(project: Project, options: BuildOptions = {}): Htf
   const head: FolingSnapshot = { name: "01_head", config: {}, children: [] };
   const html: FolingSnapshot = { name: "HTML", config: { attributes: { lang: project.head.lang || "ja" } }, children: [head, body] };
 
-  const classFiles: ClassFile[] = [{ name: "00_landms-base.css", content: baseCss(project, keys, screens) }];
+  const classFiles: ClassFile[] = [{ name: "00_landms-base.css", content: baseCss(project, keys, screens, options.singlePage) }];
   used.forEach((def, index) => {
     if (!def.css.trim()) return;
     classFiles.push({

@@ -15,7 +15,11 @@ import { describe, expect, test } from "vitest";
 import { builtinModules } from "../src/core/builtins";
 import { buildFolingHtml, buildHtflTree, htflFiles } from "../src/core/htfl";
 import { createModuleInstance, createRoot, createStarterProject, registerUsedBuiltins } from "../src/core/project";
+import { createBookProject } from "../src/core/book";
+import { maskKinds } from "../src/core/masks";
+import { layoutTemplates, templateSlots } from "../src/core/templates";
 import type { Project } from "../src/core/types";
+import { fillSlot } from "../src/editor/placementOps";
 
 const binary = process.env.FOLING_MCP;
 
@@ -61,6 +65,17 @@ describe.skipIf(!binary)("Foling builder parity", () => {
     const base = createStarterProject();
     const root = createRoot(builtinModules.map((module) => createModuleInstance(module.def)));
     const project = registerUsedBuiltins({ ...base, screens: [{ ...base.screens[0], minWidth: null, root }] });
+    const foling = folingBuild(project);
+    expect(buildFolingHtml(buildHtflTree(project))).toBe(foling.html);
+    expect(foling.report).toContain("no diagnostics");
+  });
+
+  test("an e-book page with every module in a shaped box, and an empty region", () => {
+    const base = createBookProject({ w: 768, h: 1024 }, "rtl");
+    const [slot, empty] = templateSlots(layoutTemplates.find((template) => template.id === "cover")!, 768, 1024);
+    const children = builtinModules.map((module, index) => fillSlot({ ...slot, slot: { shape: maskKinds[index % maskKinds.length], radius: 20 } }, createModuleInstance(module.def), 0.8));
+    const screen = base.screens[0];
+    const project = registerUsedBuiltins({ ...base, screens: [{ ...screen, root: { ...screen.root, children: [...children, empty] } }] });
     const foling = folingBuild(project);
     expect(buildFolingHtml(buildHtflTree(project))).toBe(foling.html);
     expect(foling.report).toContain("no diagnostics");

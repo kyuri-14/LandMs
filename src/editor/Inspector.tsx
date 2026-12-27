@@ -46,6 +46,7 @@ import { builtinByName, type ModuleParam } from "../core/builtins";
 import { configYaml, parseSnapshotYaml, snapshotYaml } from "../core/foling";
 import { moduleDefinition, type HtflTree } from "../core/htfl";
 import { DEFAULT_PLACEMENT, isFree, isRowDirection } from "../core/layout";
+import { DEFAULT_BOX, hasPageOverlay, isMediaModule } from "../core/masks";
 import { frameTags } from "../core/project";
 import { shapeLabels } from "../core/shapes";
 import { deepClone, duplicateSnapshotChild, findNode, mapSnapshot, moveSnapshotChild, removeSnapshotChild, snapshotAt } from "../core/tree";
@@ -53,6 +54,7 @@ import type {
   AlignItems,
   AxisSize,
   FlexDirection,
+  FolingModuleDef,
   FolingSnapshot,
   FontFamily,
   FrameNode,
@@ -60,6 +62,7 @@ import type {
   Justify,
   LayoutMode,
   LayoutNode,
+  ModuleBox,
   ModuleNode,
   Placement,
   Project,
@@ -72,7 +75,9 @@ import type {
 import { assetResolver } from "../core/web";
 import { ColorInput, Field, NumberInput, Section, Segmented, Select, TextInput, Toggle } from "./fields";
 import { canHaveContent, EDITABLE_ATTRIBUTES, elementLabel, getParam, previewText, setAttribute, setContent, setParam } from "./moduleFields";
-import type { OrderMove } from "./placementOps";
+import { MaskPicker } from "./LayoutDialogs";
+import { ModulePicker } from "./Picker";
+import { resizeModule, setModuleShape, type OrderMove } from "./placementOps";
 import type { Selection } from "./store";
 import type { alignPlacement } from "./transform";
 
@@ -94,6 +99,14 @@ type Props = {
   onSetFrameMode: (frameId: string, mode: LayoutMode) => void;
   onReorder: (move: OrderMove) => void;
   onAlign: (edge: AlignEdge) => void;
+  /** Put a module into a region, or swap a placed module for another. */
+  onPlaceModule: (nodeId: string, def: FolingModuleDef, scale: number) => void;
+  /** Take the module out and leave the empty region. */
+  onClearToSlot: (nodeId: string) => void;
+  onOpenTemplates: () => void;
+  onPlaceImage: () => void;
+  onImportModules: () => void;
+  onExportStarter: (name: string, w: number, h: number) => void;
 };
 
 const directionOptions: Array<{ value: FlexDirection; label: React.ReactNode; title: string }> = [
@@ -188,15 +201,25 @@ function PlacementSection({ node, props }: { node: LayoutNode; props: Props }) {
   const setSize = (axis: "w" | "h", value: number) =>
     props.update(
       id,
-      (current) => ({
-        ...current,
-        ...(axis === "w" ? { width: { mode: "fixed", value } as AxisSize } : { height: { mode: "fixed", value } as AxisSize }),
-        place: { ...(current.place ?? DEFAULT_PLACEMENT), [axis]: value },
-      }),
+      (current) => {
+        const place = current.place ?? DEFAULT_PLACEMENT;
+        const next: AxisSize = { mode: "fixed", value };
+        const width = axis === "w" ? next : undefined;
+        const height = axis === "h" ? next : undefined;
+        const resized = current.kind === "module" ? resizeModule(current, place, width, height) : { ...current, ...(width ? { width } : {}), ...(height ? { height } : {}) };
+        return { ...resized, place: { ...place, [axis]: value } };
+      },
       `size-${axis}-${id}`,
     );
   const setAuto = (axis: "w" | "h") =>
-    props.update(id, (current) => ({ ...current, ...(axis === "w" ? { width: { mode: "hug", value: 0 } as AxisSize } : { height: { mode: "hug", value: 0 } as AxisSize }) }));
+    props.update(id, (current) => {
+      const place = { ...(current.place ?? DEFAULT_PLACEMENT) };
+      // Stretching and scaling set the size themselves; "auto" needs a constraint that leaves it to the content.
+      if (axis === "w" && (place.horizontal === "scale" || place.horizontal === "stretch")) place.horizontal = "center";
+      if (axis === "h" && (place.vertical === "scale" || place.vertical === "stretch")) place.vertical = "top";
+      const hug: AxisSize = { mode: "hug", value: 0 };
+      return { ...current, place, ...(axis === "w" ? { width: hug } : { height: hug }) };
+    });
   const widthAuto = node.width.mode === "hug";
   const heightAuto = node.height.mode === "hug";
   const allowAuto = node.kind !== "frame" && !(node.kind === "shape" && node.shape !== "text");
@@ -273,6 +296,11 @@ function PlacementSection({ node, props }: { node: LayoutNode; props: Props }) {
       <Field label="横の制約" hint="画面の幅が編集時と違うときの位置の保ち方">
         <Select value={place.horizontal} options={horizontalOptions} onChange={(horizontal) => setPlace({ horizontal })} />
       </Field>
+      {place.horizontal === "scale" && (
+        <Field label="縦横比" hint="画面の幅が変わっても形をつぶさない（円は円のまま）">
+          <Toggle value={!!place.keepRatio} onChange={(keepRatio) => setPlace({ keepRatio: keepRatio || undefined })} label={place.keepRatio ? "保つ" : "幅だけ変わる"} />
+        </Field>
+      )}
       <Field label="縦の制約" hint="フレームの高さが変わったときの位置の保ち方">
         <Select value={place.vertical} options={verticalOptions} onChange={(vertical) => setPlace({ vertical })} />
       </Field>
@@ -314,6 +342,141 @@ function CodeSection({ path, config, onShowCode }: { path: string | undefined; c
     <Section title="HTFL コード" defaultOpen={false} extra={path ? <button className="link-button" onClick={() => onShowCode(path)}><Braces size={12} />開く</button> : undefined}>
       {path && <code className="htfl-path">{path}/config.yaml</code>}
       <pre className="code-preview">{config}</pre>
+    </Section>
+  );
+}
+
+/** An empty region of a layout: what it looks like and which modules suit it. */
+function SlotInspector({ frame, parent, props }: { frame: FrameNode; parent: FrameNode | null; props: Props }) {
+  const slot = frame.slot!;
+  const w = frame.place?.w || frame.width.value;
+  const h = frame.place?.h || frame.height.value;
+  const set = (patch: Partial<FrameNode>, key?: string) => props.update(frame.id, (node) => ({ ...(node as FrameNode), ...patch }), key);
+  return (
+    <>
+      <Heading kind="区画 · 空き" name={frame.name} onRename={(name) => set({ name }, `name-${frame.id}`)} subtitle={w && h ? `${Math.round(w)} × ${Math.round(h)} px` : undefined} />
+      <QuickActions node={frame} isRoot={false} onDuplicate={props.onDuplicate} onDelete={props.onDelete} onToggle={() => set({ hidden: !frame.hidden })} onParent={() => parent && props.onSelect(parent.id)} />
+      <Section title="この区画に合うモジュール">
+        {w > 0 && h > 0 ? (
+          <ModulePicker
+            project={props.project}
+            region={{ w, h, slot }}
+            viewport={props.screen.canvasWidth}
+            onPick={(def, scale) => props.onPlaceModule(frame.id, def, scale)}
+            onImport={props.onImportModules}
+            onExportStarter={() => props.onExportStarter(frame.name, w, h)}
+          />
+        ) : (
+          <p className="field-help">幅と高さを「固定」にすると、合うモジュールを探せます。</p>
+        )}
+        <div className="button-row">
+          <button className="ghost-button small" onClick={props.onPlaceImage}>
+            <ImagePlus size={13} />
+            画像を入れる
+          </button>
+          <button className="ghost-button small" onClick={props.onOpenTemplates}>
+            さらに分ける
+          </button>
+        </div>
+      </Section>
+      <Section title="形">
+        <MaskPicker value={slot.shape} onChange={(shape) => set({ slot: { shape, radius: shape === "rounded" && !slot.radius ? 24 : slot.radius } })} />
+        {slot.shape === "rounded" && (
+          <Field label="角丸">
+            <NumberInput value={slot.radius} max={2000} onChange={(radius) => set({ slot: { ...slot, radius } }, `slot-radius-${frame.id}`)} />
+          </Field>
+        )}
+      </Section>
+      {parent && isFree(parent) && <PlacementSection node={frame} props={props} />}
+    </>
+  );
+}
+
+/** Outline, content size and colours of a module's box. */
+function BoxSection({ module, props }: { module: ModuleNode; props: Props }) {
+  const box = module.box ?? DEFAULT_BOX;
+  const overlay = hasPageOverlay(moduleDefinition(props.project, module.module), module.snapshot);
+  const set = (patch: Partial<ModuleBox>, key?: string) =>
+    props.update(module.id, (node) => ({ ...(node as ModuleNode), box: { ...((node as ModuleNode).box ?? { ...DEFAULT_BOX, inset: !isMediaModule((node as ModuleNode).snapshot) }), ...patch } }), key);
+  return (
+    <Section title="形と中身">
+      <MaskPicker value={box.shape} allowClip={!overlay} onChange={(shape) => props.update(module.id, (node) => setModuleShape(node as ModuleNode, shape))} />
+      {overlay && <p className="field-help">画面全体に開く部分があるモジュールなので、それが切れない形だけを選べます。回転もさせないでください。</p>}
+      {box.shape === "rounded" && (
+        <Field label="角丸">
+          <NumberInput value={box.radius} max={2000} onChange={(radius) => set({ radius }, `box-radius-${module.id}`)} />
+        </Field>
+      )}
+      {box.shape !== "none" && box.shape !== "rounded" && (
+        <Field label="形からのはみ出し">
+          <Toggle value={box.inset} onChange={(inset) => set({ inset })} label={box.inset ? "形の内側に収める（文章向き）" : "形で切り抜く（写真向き）"} />
+        </Field>
+      )}
+      <Field label="中身の大きさ">
+        <NumberInput value={Math.round(box.scale * 100)} min={5} max={1000} suffix="%" onChange={(value) => set({ scale: value / 100 }, `box-scale-${module.id}`)} />
+      </Field>
+      <Field label="ハンドルで変形">
+        <Segmented<"flow" | "scale">
+          value={box.scaleWithSize ? "scale" : "flow"}
+          onChange={(value) => set({ scaleWithSize: value === "scale" })}
+          options={[
+            { value: "flow", label: "枠だけ", title: "文字の大きさはそのままで、折り返しが変わる" },
+            { value: "scale", label: "中身ごと", title: "Illustrator のように文字や余白も一緒に拡大縮小する" },
+          ]}
+        />
+      </Field>
+      <Field label="縦の位置">
+        <Segmented<ModuleBox["align"]>
+          value={box.align}
+          onChange={(align) => set({ align })}
+          options={[
+            { value: "fill", label: "伸ばす" },
+            { value: "start", label: "上" },
+            { value: "center", label: "中央" },
+            { value: "end", label: "下" },
+          ]}
+        />
+      </Field>
+      <Field label="内側の余白">
+        <NumberInput value={box.padding} max={2000} onChange={(padding) => set({ padding }, `box-padding-${module.id}`)} />
+      </Field>
+      <Field label="背景">
+        <ColorInput value={box.background} allowNone="transparent" noneLabel="なし" onChange={(background) => set({ background }, `box-bg-${module.id}`)} />
+      </Field>
+      <Field label="文字色">
+        <ColorInput value={box.color} allowNone="inherit" noneLabel="継承" onChange={(color) => set({ color }, `box-color-${module.id}`)} />
+      </Field>
+    </Section>
+  );
+}
+
+/** Swap a placed module for another one that suits its box. */
+function SwapSection({ module, props }: { module: ModuleNode; props: Props }) {
+  const [open, setOpen] = useState(false);
+  const w = module.place?.w ?? 0;
+  const h = module.place?.h ?? 0;
+  if (!w || !h) return null;
+  const box = module.box ?? DEFAULT_BOX;
+  return (
+    <Section title="入れ替え">
+      <div className="button-row">
+        <button className="ghost-button small" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+          {open ? "候補を閉じる" : "合うモジュールを探す"}
+        </button>
+        <button className="ghost-button small" onClick={() => props.onClearToSlot(module.id)} title="モジュールを外して、空の区画に戻す">
+          区画に戻す
+        </button>
+      </div>
+      {open && (
+        <ModulePicker
+          project={props.project}
+          region={{ w, h, slot: { shape: box.shape, radius: box.radius } }}
+          viewport={props.screen.canvasWidth}
+          onPick={(def, scale) => props.onPlaceModule(module.id, def, scale)}
+          onImport={props.onImportModules}
+          onExportStarter={() => props.onExportStarter(module.name, w, h)}
+        />
+      )}
     </Section>
   );
 }
@@ -361,6 +524,9 @@ function FrameInspector({ frame, parent, isRoot, props }: { frame: FrameNode; pa
         </Field>
         {free ? (
           <>
+            <button className="ghost-button small" onClick={props.onOpenTemplates}>
+              レイアウトで区画に分ける
+            </button>
             <p className="field-help">中の要素はキャンバスでドラッグして自由に動かせます。左のツール（長方形 R・楕円 O・線 L・文字 T・画像 I）で直接描けます。切り替えても見た目の位置は変わりません。</p>
             <Field label="はみ出し">
               <Toggle value={!!frame.style.clip} onChange={(clip) => style({ clip })} label={frame.style.clip ? "フレームの外は隠す" : "外にはみ出して表示"} />
@@ -683,6 +849,8 @@ function ModuleInspector({ module, parent, props }: { module: ModuleNode; parent
           <OrderButtons onReorder={props.onReorder} />
         </Section>
       )}
+      <BoxSection module={module} props={props} />
+      {parent && isFree(parent) && <SwapSection module={module} props={props} />}
       {params.length > 0 && (
         <Section title="動作・表示">
           {params.map((param, index) => (
@@ -799,6 +967,25 @@ function ShapeInspector({ shape, parent, props }: { shape: ShapeNode; parent: Fr
               ]}
             />
           </Field>
+          <Field label="文字の向き">
+            <Segmented<"horizontal" | "vertical">
+              value={shape.text.vertical ? "vertical" : "horizontal"}
+              onChange={(value) => {
+                const vertical = value === "vertical";
+                const place = shape.place;
+                // Vertical lines run down the box, so the box needs a height to turn at.
+                const height = vertical && place && shape.height.mode === "hug" ? Math.round(Math.max(120, Math.min(place.ph - place.y - 24, Math.max(place.h, 480)))) : null;
+                set({
+                  text: { ...shape.text, vertical: vertical || undefined },
+                  ...(height && place ? { height: { mode: "fixed", value: height }, place: { ...place, h: height } } : {}),
+                });
+              }}
+              options={[
+                { value: "horizontal", label: "横書き" },
+                { value: "vertical", label: "縦書き" },
+              ]}
+            />
+          </Field>
           <Field label="行間" hint="文字サイズの何倍か">
             <NumberInput value={shape.text.lineHeight} min={0.5} max={5} suffix="倍" onChange={(lineHeight) => text({ lineHeight }, `line-height-${shape.id}`)} />
           </Field>
@@ -838,7 +1025,12 @@ function ShapeInspector({ shape, parent, props }: { shape: ShapeNode; parent: Fr
         <Field label="線の太さ">
           <NumberInput value={shape.strokeWidth} min={kind === "line" ? 1 : 0} max={200} onChange={(strokeWidth) => set({ strokeWidth }, `stroke-width-${shape.id}`)} />
         </Field>
-        {kind !== "ellipse" && (
+        {(kind === "rect" || kind === "image") && (
+          <Field label="形">
+            <MaskPicker value={shape.mask ?? "none"} onChange={(mask) => set({ mask: mask === "none" ? undefined : mask, ...(mask === "rounded" && !shape.radius ? { radius: 24 } : {}) })} />
+          </Field>
+        )}
+        {kind !== "ellipse" && (!shape.mask || shape.mask === "rounded") && (
           <Field label="角丸">
             <NumberInput value={shape.radius} max={2000} onChange={(radius) => set({ radius }, `radius-${shape.id}`)} />
           </Field>
@@ -882,6 +1074,7 @@ export function Inspector(props: Props) {
       </div>
     );
   }
+  if (location.node.kind === "frame" && location.node.slot) return <SlotInspector key={location.node.id} frame={location.node} parent={location.parent} props={props} />;
   if (location.node.kind === "frame") {
     return <FrameInspector key={location.node.id} frame={location.node} parent={location.parent} isRoot={location.node.id === screen.root.id} props={props} />;
   }

@@ -123,6 +123,32 @@ export async function exportTextFile(filename: string, contents: string, extensi
   return filename;
 }
 
+/** Pack an EPUB: the `mimetype` file must come first and stay uncompressed. */
+export async function packEpub(files: OutputFile[]): Promise<Uint8Array> {
+  const zip = new JSZip();
+  for (const file of files) {
+    zip.file(file.path, file.encoding === "base64" ? base64ToBytes(file.content) : file.content, {
+      createFolders: false,
+      compression: file.path === "mimetype" ? "STORE" : "DEFLATE",
+    });
+  }
+  return zip.generateAsync({ type: "uint8array", mimeType: "application/epub+zip" });
+}
+
+export async function exportEpub(filename: string, files: OutputFile[]): Promise<string | null> {
+  const bytes = await packEpub(files);
+  const blob = new Blob([bytes as Uint8Array<ArrayBuffer>], { type: "application/epub+zip" });
+  if (isDesktop) {
+    const { save } = await import("@tauri-apps/plugin-dialog");
+    const path = await save({ title: "電子書籍を書き出し", defaultPath: filename, filters: [{ name: "EPUB", extensions: ["epub"] }] });
+    if (!path) return null;
+    await invoke("write_epub", { path, data: await fileToBase64(blob) });
+    return path;
+  }
+  downloadBlob(blob, filename);
+  return filename;
+}
+
 export async function revealFolder(path: string): Promise<void> {
   if (isDesktop) await invoke("reveal_path", { path });
 }

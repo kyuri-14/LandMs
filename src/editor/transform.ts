@@ -183,6 +183,7 @@ export function placementFromBox(box: Box, frame: { w: number; h: number }, prev
     vertical: previous?.vertical ?? "top",
     pw: round(frame.w),
     ph: round(frame.h),
+    ...(previous?.keepRatio ? { keepRatio: true } : {}),
   };
 }
 

@@ -5,7 +5,8 @@
 // anything jumping, and z-order moves. Pure functions.
 
 import { isFree } from "../core/layout";
-import type { AxisSize, FrameNode, LayoutNode, Placement } from "../core/types";
+import { DEFAULT_BOX, isMediaModule } from "../core/masks";
+import type { AxisSize, FrameNode, LayoutNode, MaskKind, ModuleBox, ModuleNode, Placement } from "../core/types";
 import { placementFromBox, type Box, type Point } from "./transform";
 
 function fixed(value: number): AxisSize {
@@ -46,6 +47,8 @@ export function fitNode<T extends LayoutNode>(node: T, parent: FrameNode, option
   }
   const frame = options.frame ?? { w: node.place?.pw ?? 0, h: node.place?.ph ?? 0 };
   let { width, height } = node;
+  // A module that used to follow its column gets a box, so its text sizes follow the box from now on.
+  const boxed = node.kind === "module" && !node.box && node.width.mode === "fill" ? { box: { ...DEFAULT_BOX } } : {};
   const measured = options.size;
   if (width.mode === "fill") width = fixed(measured?.w || (node.kind === "frame" ? 320 : Math.max(200, Math.round(frame.w * 0.6))));
   if (height.mode === "fill") height = node.kind === "frame" ? fixed(measured?.h || 240) : { mode: "hug", value: 0 };
@@ -53,7 +56,7 @@ export function fitNode<T extends LayoutNode>(node: T, parent: FrameNode, option
   if (node.kind === "frame" && isFree(node) && height.mode === "hug") height = fixed(measured?.h || 320);
 
   if (options.box) {
-    return { ...node, width, height, place: placementFromBox(options.box, frame, node.place) };
+    return { ...node, ...boxed, width, height, place: placementFromBox(options.box, frame, node.place) };
   }
   const size = measured ?? knownSize({ ...node, width, height } as LayoutNode);
   const point = options.point ?? { x: frame.w / 2, y: frame.h / 2 };
@@ -76,7 +79,7 @@ export function fitNode<T extends LayoutNode>(node: T, parent: FrameNode, option
     pw: Math.round(frame.w * 100) / 100,
     ph: Math.round(frame.h * 100) / 100,
   };
-  return { ...node, width, height, place };
+  return { ...node, ...boxed, width, height, place };
 }
 
 /**
@@ -132,4 +135,79 @@ export function orderIndex(index: number, count: number, move: OrderMove): numbe
     case "back":
       return index > 0 ? 0 : null;
   }
+}
+
+// ---------- slots and module boxes ----------
+
+/** Put a node into an empty region: it takes over the region's place, size and outline. */
+export function fillSlot<T extends LayoutNode>(slot: FrameNode, node: T, scale = 1): T {
+  const { shape, radius } = slot.slot ?? { shape: "none" as MaskKind, radius: 0 };
+  const common = { ...node, width: { ...slot.width }, height: { ...slot.height } };
+  if (slot.place) common.place = { ...slot.place };
+  else delete common.place;
+  if (common.kind === "module") {
+    const box: ModuleBox = {
+      ...DEFAULT_BOX,
+      ...common.box,
+      shape,
+      radius,
+      inset: !isMediaModule(common.snapshot),
+      // Text in a circle or a star sits in the middle, where there is room.
+      align: isMediaModule(common.snapshot) || shape === "none" || shape === "rounded" ? "fill" : "center",
+      scale,
+    };
+    // A caption under the photo would leave a flat edge in a circle or a star.
+    const cut = shape !== "none" && shape !== "rounded";
+    const snapshot = cut && common.module === "image" ? { ...common.snapshot, children: common.snapshot.children.filter((child) => !/figcaption$/.test(child.name)) } : common.snapshot;
+    return { ...common, snapshot, box };
+  }
+  if (common.kind === "shape") {
+    if (common.shape === "text" || common.shape === "line") return common;
+    const mask = common.shape === "ellipse" || shape === "none" ? {} : { mask: shape, radius: radius || common.radius };
+    return { ...common, ...mask };
+  }
+  // A frame keeps its own layout inside the region.
+  return common;
+}
+
+/** The empty region a placed node came from (or could have come from). */
+export function emptySlot(node: LayoutNode, blank: FrameNode): FrameNode {
+  const box = node.kind === "module" ? node.box : undefined;
+  return {
+    ...blank,
+    name: "区画",
+    width: node.place && node.place.w > 0 ? fixed(node.place.w) : { ...node.width },
+    height: node.place && node.place.h > 0 ? fixed(node.place.h) : { ...node.height },
+    ...(node.place ? { place: { ...node.place } } : {}),
+    slot: { shape: box?.shape ?? "none", radius: box?.radius ?? 0 },
+  };
+}
+
+/** New size for a module dragged by its handles. */
+export function resizeModule(module: ModuleNode, from: { w: number; h: number }, width: AxisSize | undefined, height: AxisSize | undefined): ModuleNode {
+  const box = { ...(module.box ?? DEFAULT_BOX) };
+  if (box.scaleWithSize) {
+    const ratio = width && from.w > 0 ? width.value / from.w : height && from.h > 0 ? height.value / from.h : 1;
+    box.scale = Math.min(10, Math.max(0.05, Math.round(box.scale * ratio * 1000) / 1000));
+  }
+  return { ...module, ...(width ? { width } : {}), ...(height ? { height } : {}), box };
+}
+
+/** Change a module's outline. Outlines other than corners need a definite size to be drawn in. */
+export function setModuleShape(module: ModuleNode, shape: MaskKind): ModuleNode {
+  const previous = module.box ?? DEFAULT_BOX;
+  const box: ModuleBox = {
+    ...previous,
+    shape,
+    radius: shape === "rounded" && !previous.radius ? 24 : previous.radius,
+    inset: module.box ? previous.inset : !isMediaModule(module.snapshot),
+  };
+  const place = module.place;
+  const needsSize = shape !== "none" && place && place.w > 0 && place.h > 0;
+  return {
+    ...module,
+    box,
+    ...(needsSize && module.width.mode === "hug" ? { width: fixed(place.w) } : {}),
+    ...(needsSize && module.height.mode === "hug" ? { height: fixed(place.h) } : {}),
+  };
 }

@@ -106,6 +106,11 @@ export function screenSwitchCss(screens: Screen[], keys: Record<string, string>)
   return lines.join("\n");
 }
 
+/** Keys (and link targets, `#page-3`) of e-book pages. */
+export function pageKeys(screens: Screen[]): Record<string, string> {
+  return Object.fromEntries(screens.map((screen, index) => [screen.id, `page-${index + 1}`]));
+}
+
 /** Readable, unique keys for `data-screen` (e.g. "desktop", "mobile", "screen-4"). */
 export function screenKeys(screens: Screen[]): Record<string, string> {
   const used = new Set<string>();

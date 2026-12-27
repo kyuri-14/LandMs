@@ -121,7 +121,54 @@ export type Placement = {
   vertical: VConstraint;
   pw: number;
   ph: number;
+  /** With horizontal "scale": never stretch out of shape (circles stay round). */
+  keepRatio?: boolean;
 };
+
+// ---------- Outline shapes ----------
+
+/** Outline a module box, slot or shape is cut to. */
+export type MaskKind =
+  | "none"
+  | "rounded"
+  | "pill"
+  | "ellipse"
+  | "arch"
+  | "leaf"
+  | "blob"
+  | "diamond"
+  | "triangle"
+  | "hexagon"
+  | "parallelogram"
+  | "trapezoid"
+  | "arrow"
+  | "star";
+
+/**
+ * The box a module is poured into. With a box, the module becomes two
+ * elements: an outer one with the size, position and outline, and the
+ * untouched Foling module inside it. Without one, the module is the element.
+ */
+export type ModuleBox = {
+  shape: MaskKind;
+  /** Corner radius in px for "rounded". */
+  radius: number;
+  /** Keep the content inside the outline (text) instead of letting it be cut off (photos). */
+  inset: boolean;
+  /** Extra space inside the box (px). */
+  padding: number;
+  background: string;
+  color: string;
+  /** Vertical position of the content; "fill" stretches the module to the box. */
+  align: "fill" | "start" | "center" | "end";
+  /** Size of the content, 1 = 100 %. */
+  scale: number;
+  /** Dragging the handles scales the content too (Illustrator) instead of re-flowing it. */
+  scaleWithSize: boolean;
+};
+
+/** An empty region of a layout template, waiting for a module that fits it. */
+export type SlotSettings = { shape: MaskKind; radius: number };
 
 export type FrameNode = {
   kind: "frame";
@@ -137,6 +184,8 @@ export type FrameNode = {
   hidden: boolean;
   /** Set when the parent frame is a free frame. */
   place?: Placement;
+  /** Set while the frame is an empty template region. Putting a module there replaces it. */
+  slot?: SlotSettings;
   children: LayoutNode[];
 };
 
@@ -153,6 +202,8 @@ export type ModuleNode = {
   hidden: boolean;
   /** Set when the parent frame is a free frame. */
   place?: Placement;
+  /** Missing means the module is drawn as is, without an outline of its own. */
+  box?: ModuleBox;
 };
 
 // ---------- Shapes ----------
@@ -178,6 +229,8 @@ export type TextSettings = {
   lineHeight: number;
   /** Tracking in 1/1000 em, as in InDesign / Illustrator. */
   letterSpacing: number;
+  /** Japanese vertical writing (縦書き). Missing means horizontal. */
+  vertical?: boolean;
 };
 
 export type ImageSettings = {
@@ -204,6 +257,8 @@ export type ShapeNode = {
   /** 0–100 */
   opacity: number;
   shadow: "none" | "soft" | "hard";
+  /** Outline for rectangles and images. Missing means none. */
+  mask?: MaskKind;
   text: TextSettings;
   image: ImageSettings;
   /** Makes the whole shape a link when set. */
@@ -259,6 +314,20 @@ export type HeadSettings = {
   themeColor: string;
 };
 
+/** Settings of an e-book project. Every screen is one page. */
+export type BookSettings = {
+  /** Stable identifier written to the EPUB (urn:uuid:…). */
+  identifier: string;
+  author: string;
+  publisher: string;
+  /** Page turning direction: "rtl" for vertical Japanese books. */
+  direction: "ltr" | "rtl";
+  /** Show two pages side by side on wide screens. */
+  spread: boolean;
+  /** Asset id of the cover image, or "" for none. */
+  cover: string;
+};
+
 export type Project = {
   format: "landms";
   version: 1;
@@ -271,6 +340,8 @@ export type Project = {
   /** Module definitions this project uses or has imported, keyed by name. */
   modules: Record<string, ModuleEntry>;
   assets: Record<string, Asset>;
+  /** Present for e-books: screens are pages instead of responsive variants. */
+  book?: BookSettings;
 };
 
 // ---------- Output ----------

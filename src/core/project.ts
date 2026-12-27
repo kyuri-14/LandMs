@@ -316,6 +316,17 @@ export function createBlankProject(): Project {
   };
 }
 
+/** A site whose screen is one free artboard, like a new Illustrator document. */
+export function createFreeSiteProject(): Project {
+  const blank = createBlankProject();
+  const screen = blank.screens[0];
+  const root = createRoot();
+  return {
+    ...blank,
+    screens: [{ ...screen, root: { ...root, layout: createFrame("free").layout, height: fixed(screen.canvasHeight), style: { ...root.style, clip: true } } }],
+  };
+}
+
 export const frameTags: Array<{ value: FrameTag; label: string }> = [
   { value: "div", label: "div — 汎用" },
   { value: "header", label: "header — ヘッダー" },

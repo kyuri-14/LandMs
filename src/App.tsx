@@ -4,8 +4,11 @@
 
 import {
   Bell,
+  BookOpen,
   Braces,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Circle,
   Code2,
   Eye,
@@ -14,6 +17,7 @@ import {
   Frame,
   ImagePlus,
   Layers3,
+  LayoutTemplate,
   Maximize,
   MousePointer2,
   Pencil,
@@ -33,29 +37,36 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createBookProject, insertPage, movePage, pageTitle, resizePages } from "./core/book";
 import { builtinByName } from "./core/builtins";
+import { epubFiles } from "./core/epub";
 import { moduleFileYaml, parseModuleFile } from "./core/foling";
 import { buildFolingHtml, buildHtflTree, htflFiles, moduleDefinition } from "./core/htfl";
 import { isFree } from "./core/layout";
-import { createBlankProject, createFrame, createModuleInstance, createRoot, createStarterProject, withModule, type FramePreset } from "./core/project";
+import { createBlankProject, createFrame, createFreeSiteProject, createModuleInstance, createRoot, createStarterProject, withModule, type FramePreset } from "./core/project";
 import { parseProject, serializeProject } from "./core/projectFile";
 import { describeCondition, validateScreens } from "./core/screens";
 import { createShape } from "./core/shapes";
-import { cloneWithNewIds, findNode, insertNode, mapNode, mapSnapshot, moveNode, newId, removeNode, updateRoot } from "./core/tree";
-import type { FolingModuleDef, LayoutMode, LayoutNode, ModuleNode, Project, Screen, ShapeKind } from "./core/types";
+import { createTemplateFrame, isEmptyFreeFrame, slotStarterModule, templateSlots, type LayoutTemplate as Template } from "./core/templates";
+import { cloneWithNewIds, countEmptySlots, findNode, insertNode, mapNode, mapSnapshot, moveNode, newId, removeNode, updateRoot } from "./core/tree";
+import type { FolingModuleDef, FrameNode, LayoutMode, LayoutNode, ModuleNode, Project, Screen, ShapeKind } from "./core/types";
 import { buildWeb, singleFileHtml, webFiles } from "./core/web";
 import { Canvas, type CanvasHandle, type CreateRequest, type DragPayload, type DropTarget, type TextEdit, type Tool, type TransformCommit } from "./editor/Canvas";
 import { CodeDialog, FolingDialog, ScreenDialog, ScreenIcon, SettingsDialog, UpdateDialog, type CodeTab, type UpdateState } from "./editor/Dialogs";
 import { Inspector } from "./editor/Inspector";
+import { BookDialog, NewProjectDialog, TemplateDialog, type NewProjectChoice } from "./editor/LayoutDialogs";
 import { Layers, Library } from "./editor/LeftPanel";
+import { rankModules } from "./editor/measure";
 import { setContent } from "./editor/moduleFields";
-import { fitNode, frameToFlex, frameToFree, orderIndex, type FitOptions, type OrderMove } from "./editor/placementOps";
+import { Pages } from "./editor/Pages";
+import { emptySlot, fillSlot, fitNode, frameToFlex, frameToFree, orderIndex, resizeModule, type FitOptions, type OrderMove } from "./editor/placementOps";
 import { Preview } from "./editor/Preview";
 import { useEditorStore } from "./editor/store";
 import { alignPlacement } from "./editor/transform";
 import {
   appVersion,
   checkForUpdate,
+  exportEpub,
   exportFiles,
   exportTextFile,
   isDesktop,
@@ -133,7 +144,7 @@ export default function App() {
   const clipboard = useRef<{ node: LayoutNode; defs: FolingModuleDef[] } | null>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
 
-  const [panel, setPanel] = useState<"library" | "layers">("library");
+  const [panel, setPanel] = useState<"library" | "layers" | "pages">("library");
   const [mode, setMode] = useState<"design" | "preview">("design");
   const [zoom, setZoom] = useState(0.7);
   const [toast, setToast] = useState<Toast | null>(null);
@@ -142,6 +153,9 @@ export default function App() {
   const [folingOpen, setFolingOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [fileMenu, setFileMenu] = useState(false);
+  const [newOpen, setNewOpen] = useState(false);
+  const [bookOpen, setBookOpen] = useState(false);
+  const [templateOpen, setTemplateOpen] = useState(false);
   const [version, setVersion] = useState("");
   const [updateOpen, setUpdateOpen] = useState(false);
   const [update, setUpdate] = useState<UpdateState>({ status: "idle", message: "" });
@@ -159,7 +173,7 @@ export default function App() {
 
   useEffect(() => {
     if (!toast) return;
-    const timer = window.setTimeout(() => setToast((current) => (current?.id === toast.id ? null : current)), toast.action ? 9000 : 4500);
+    const timer = window.setTimeout(() => setToast((current) => (current?.id === toast.id ? null : current)), toast.action || toast.message.includes("\n") ? 12000 : 4500);
     return () => window.clearTimeout(timer);
   }, [toast]);
 
@@ -191,17 +205,23 @@ export default function App() {
   // ---------- derived ----------
 
   const tree = useMemo(() => buildHtflTree(project), [project]);
-  const issues = useMemo(() => validateScreens(project.screens), [project.screens]);
+  const issues = useMemo(() => (project.book ? [] : validateScreens(project.screens)), [project.book, project.screens]);
+  const isBook = !!project.book;
+  const pageIndex = project.screens.findIndex((item) => item.id === screen.id);
 
   // ---------- zoom ----------
 
   const fitZoom = useCallback(() => {
     const width = workspaceRef.current?.clientWidth ?? 1000;
-    setZoom(Math.max(0.2, Math.min(1, Math.floor(((width - 96) / screen.canvasWidth) * 100) / 100)));
-  }, [screen.canvasWidth]);
+    const height = workspaceRef.current?.clientHeight ?? 800;
+    const byWidth = (width - 96) / screen.canvasWidth;
+    // A page is looked at as a whole; a site scrolls.
+    const fit = isBook ? Math.min(byWidth, (height - 190) / screen.canvasHeight) : byWidth;
+    setZoom(Math.max(0.2, Math.min(1, Math.floor(fit * 100) / 100)));
+  }, [isBook, screen.canvasHeight, screen.canvasWidth]);
   useEffect(() => {
     fitZoom();
-  }, [screen.id, fitZoom]);
+  }, [fitZoom]);
   const changeZoom = useCallback((delta: number) => setZoom((value) => Math.max(0.2, Math.min(2, Math.round((value + delta) * 100) / 100))), []);
 
   // ---------- tree edits ----------
@@ -226,8 +246,13 @@ export default function App() {
 
   /** Insert a new node; in a free frame it gets a placement (at the drop point, or centred). */
   const insertAt = useCallback(
-    (target: DropTarget, node: LayoutNode, def?: FolingModuleDef, fit: FitOptions = {}) => {
+    (target: DropTarget, node: LayoutNode, def?: FolingModuleDef, fit: FitOptions & { scale?: number } = {}) => {
       const parent = findNode(screen.root, target.parentId)?.node;
+      if (parent?.kind === "frame" && parent.slot) {
+        const filled = fillSlot(parent, node, fit.scale);
+        commit((current) => updateRoot(def ? withModule(current, def) : current, screen.id, (root) => mapNode(root, parent.id, () => filled)), { select: { id: filled.id, path: null } });
+        return filled;
+      }
       const ready =
         parent?.kind === "frame"
           ? fitNode(node, parent, { frame: target.frame ?? (isFree(parent) ? frameSizeOf(parent.id) : undefined), point: target.point, ...fit })
@@ -244,11 +269,110 @@ export default function App() {
     (name: string, target = defaultTarget()) => {
       const def = moduleDefinition(project, name);
       if (!def) return showError(`モジュール「${name}」が見つかりません。`);
+      const parent = findNode(screen.root, target.parentId)?.node;
+      if (parent?.kind === "frame" && parent.slot) {
+        const w = parent.place?.w ?? parent.width.value;
+        const h = parent.place?.h ?? parent.height.value;
+        const scale = w > 0 && h > 0 ? rankModules(project, [def], { w, h, slot: parent.slot }, screen.canvasWidth)[0].fit.scale : 1;
+        insertAt(target, createModuleInstance(def), def, { scale });
+        return;
+      }
       // Dropped modules are placed by their corner: their size is only known once drawn.
       insertAt(target, createModuleInstance(def), def, { anchor: "corner" });
     },
-    [defaultTarget, insertAt, project, showError],
+    [defaultTarget, insertAt, project, screen.canvasWidth, screen.root, showError],
   );
+
+  /** Put a module into a region, or swap the module that is there for another one. */
+  const placeModule = useCallback(
+    (nodeId: string, def: FolingModuleDef, scale: number) => {
+      const node = findNode(screen.root, nodeId)?.node;
+      if (!node) return;
+      const slot = node.kind === "frame" && node.slot ? node : emptySlot(node, createFrame("column"));
+      const filled = fillSlot(slot, createModuleInstance(def), scale);
+      commit((current) => updateRoot(withModule(current, def), screen.id, (root) => mapNode(root, nodeId, () => filled)), { select: { id: filled.id, path: null } });
+    },
+    [commit, screen.id, screen.root],
+  );
+
+  const clearToSlot = useCallback(
+    (nodeId: string) => {
+      const node = findNode(screen.root, nodeId)?.node;
+      if (!node) return;
+      const slot = emptySlot(node, createFrame("column"));
+      commit((current) => updateRoot(current, screen.id, (root) => mapNode(root, nodeId, () => slot)), { select: { id: slot.id, path: null } });
+    },
+    [commit, screen.id, screen.root],
+  );
+
+  // ---------- layout templates ----------
+
+  /** Where a template goes and how much room it gets. */
+  const templateTarget = useMemo((): { kind: "fill"; frame: FrameNode; w: number; h: number } | { kind: "page" | "below"; w: number; h: number } | { kind: "insert"; target: DropTarget; w: number; h: number } => {
+    const root = screen.root;
+    const selected = selection.id ? findNode(root, selection.id) : null;
+    const node = selected?.node;
+    if (node?.kind === "frame" && node.id !== root.id && (node.slot || isEmptyFreeFrame(node))) {
+      const w = node.place?.w || (node.width.mode === "fixed" ? node.width.value : 0) || screen.canvasWidth;
+      const h = node.place?.h || (node.height.mode === "fixed" ? node.height.value : 0) || 480;
+      return { kind: "fill", frame: node, w, h };
+    }
+    if (isFree(root)) {
+      if (isEmptyFreeFrame(root)) return { kind: "fill", frame: root, w: screen.canvasWidth, h: root.height.mode === "fixed" ? root.height.value : screen.canvasHeight };
+      return { kind: project.book ? "page" : "below", w: screen.canvasWidth, h: screen.canvasHeight };
+    }
+    // Next to the section that holds the selection, never inside a freely placed composition.
+    let location = selected;
+    let outer: { parent: FrameNode; index: number } | null = null;
+    while (location?.parent) {
+      if (!isFree(location.parent)) {
+        const intoSelf = location === selected && location.node.kind === "frame" && !isFree(location.node) && !location.node.slot;
+        outer = intoSelf ? { parent: location.node as FrameNode, index: (location.node as FrameNode).children.length } : { parent: location.parent, index: location.index + 1 };
+        if (intoSelf) break;
+        if (location.parent.layout.direction === "column") break;
+      }
+      location = findNode(root, location.parent.id);
+    }
+    const main = root.children.find((child): child is FrameNode => child.kind === "frame" && child.tag === "main" && !isFree(child));
+    const place = outer ?? (main ? { parent: main, index: main.children.length } : { parent: root, index: root.children.length });
+    const [, right, , left] = place.parent.layout.padding;
+    return { kind: "insert", target: { parentId: place.parent.id, index: place.index }, w: Math.max(200, screen.canvasWidth - left - right), h: Math.round(screen.canvasHeight * 0.75) };
+  }, [project.book, screen, selection.id]);
+
+  const applyTemplate = (template: Template, height: number) => {
+    setTemplateOpen(false);
+    const target = templateTarget;
+    const { w } = target;
+    if (target.kind === "fill" && !target.frame.slot) {
+      const frame = target.frame;
+      updateNode(frame.id, (node) => ({ ...(node as FrameNode), children: templateSlots(template, w, target.h) }));
+      select(frame.id);
+      return;
+    }
+    if (target.kind === "page") {
+      const added = insertPage(project, screen.id, false);
+      commit(() => updateRoot(added.project, added.id, (root) => ({ ...root, children: templateSlots(template, w, target.h) })), { screenId: added.id, select: { id: null, path: null } });
+      showToast("このページには中身があるので、次に新しいページを追加しました。");
+      return;
+    }
+    const frame = createTemplateFrame(template, w, target.kind === "fill" ? target.h : height);
+    if (target.kind === "fill") {
+      insertAt({ parentId: target.frame.id, index: 0 }, frame);
+      return;
+    }
+    if (target.kind === "below") {
+      const bottom = screen.root.children.reduce((lowest, child) => Math.max(lowest, (child.place?.y ?? 0) + (child.place?.h ?? 0)), 0);
+      const rootHeight = Math.max(bottom + height, screen.root.height.value);
+      const placed: FrameNode = {
+        ...frame,
+        width: { mode: "fixed", value: w },
+        place: { x: 0, y: bottom, w, h: height, rotation: 0, flipX: false, flipY: false, horizontal: "scale", vertical: "top", pw: w, ph: rootHeight },
+      };
+      commit((current) => updateRoot(current, screen.id, (root) => ({ ...root, height: { mode: "fixed", value: rootHeight }, children: [...root.children, placed] })), { select: { id: placed.id, path: null } });
+      return;
+    }
+    if (target.kind === "insert") insertAt(target.target, frame);
+  };
 
   const addFrame = useCallback((preset: FramePreset, target = defaultTarget()) => insertAt(target, createFrame(preset)), [defaultTarget, insertAt]);
 
@@ -307,6 +431,16 @@ export default function App() {
     [defaultTarget, imageShape, insertAt],
   );
 
+  const moveIntoSlot = useCallback(
+    (id: string, slot: FrameNode) => {
+      const node = findNode(screen.root, id)?.node;
+      if (!node) return;
+      const filled = fillSlot(slot, node, node.kind === "module" ? node.box?.scale ?? 1 : 1);
+      commit((current) => updateRoot(current, screen.id, (root) => mapNode(removeNode(root, id), slot.id, () => filled)), { select: { id, path: null } });
+    },
+    [commit, screen.id, screen.root],
+  );
+
   const handleDrop = useCallback(
     (target: DropTarget, payload: DragPayload) => {
       if (payload.kind === "module") addModule(payload.name, target);
@@ -314,6 +448,7 @@ export default function App() {
       else if (payload.kind === "shape") void addShape(payload.shape, target);
       else {
         const parent = findNode(screen.root, target.parentId)?.node;
+        if (parent?.kind === "frame" && parent.slot) return moveIntoSlot(payload.id, parent);
         commit(
           (current) =>
             updateRoot(current, screen.id, (root) => {
@@ -325,7 +460,7 @@ export default function App() {
         );
       }
     },
-    [addFrame, addModule, addShape, commit, frameSizeOf, screen.id, screen.root],
+    [addFrame, addModule, addShape, commit, frameSizeOf, moveIntoSlot, screen.id, screen.root],
   );
 
   // ---------- drawing tools ----------
@@ -377,6 +512,7 @@ export default function App() {
     ({ id, place, width, height, reparent }: TransformCommit) => {
       if (reparent) {
         const parent = findNode(screen.root, reparent.parentId)?.node;
+        if (parent?.kind === "frame" && parent.slot) return moveIntoSlot(id, parent);
         commit(
           (current) =>
             updateRoot(current, screen.id, (root) => {
@@ -388,9 +524,13 @@ export default function App() {
         );
         return;
       }
-      updateNode(id, (node) => ({ ...node, ...(place ? { place } : {}), ...(width ? { width } : {}), ...(height ? { height } : {}) }));
+      updateNode(id, (node) => {
+        // A module resized on an artboard follows its box from then on.
+        const resized = node.kind === "module" && place && (width || height) ? resizeModule(node, { w: node.place?.w ?? place.w, h: node.place?.h ?? place.h }, width, height) : { ...node, ...(width ? { width } : {}), ...(height ? { height } : {}) };
+        return place ? { ...resized, place } : resized;
+      });
     },
-    [commit, screen.id, screen.root, updateNode],
+    [commit, moveIntoSlot, screen.id, screen.root, updateNode],
   );
 
   const handleEditText = useCallback(
@@ -532,7 +672,7 @@ export default function App() {
       (current) => {
         let next = current;
         for (const def of entry.defs) next = withModule(next, def);
-        return updateRoot(next, screen.id, (root) => insertNode(root, target.parentId, target.index, node));
+        return updateRoot(next, screen.id, (root) => (parent?.kind === "frame" && parent.slot ? mapNode(root, parent.id, () => fillSlot(parent, copy)) : insertNode(root, target.parentId, target.index, node)));
       },
       { select: { id: node.id, path: null } },
     );
@@ -612,12 +752,20 @@ export default function App() {
   // ---------- export ----------
 
   const runExport = useCallback(
-    async (kind: "web" | "single" | "htfl" | "modules", node?: ModuleNode) => {
-      const base = safeFileName(project.name);
+    async (kind: "web" | "single" | "htfl" | "modules" | "epub", node?: ModuleNode) => {
+      const base = safeFileName(project.book ? project.head.title || project.name : project.name);
+      const notes: string[] = [];
+      const empty = kind === "modules" ? 0 : countEmptySlots(project);
+      if (empty) notes.push(`空の区画が ${empty} 個あり、その部分は空白になります。`);
       try {
         let result: string | null = null;
         if (kind === "web") result = await exportFiles(`${base}-web`, webFiles(project));
         if (kind === "htfl") result = await exportFiles(`${base}-htfl`, htflFiles(project, tree));
+        if (kind === "epub") {
+          const { files, warnings } = epubFiles(project);
+          result = await exportEpub(`${base}.epub`, files);
+          notes.push(...warnings);
+        }
         if (kind === "single") result = await exportTextFile(`${base}.html`, singleFileHtml(project), "html", "HTML");
         if (kind === "modules") {
           const defs = node
@@ -630,7 +778,7 @@ export default function App() {
         const folder = result;
         const isFolder = isDesktop && (kind === "web" || kind === "htfl");
         showToast(
-          kind === "htfl" ? `HTFL プロジェクトを書き出しました: ${result}（Foling の「プロジェクトフォルダを選択」で開けます）` : `書き出しました: ${result}`,
+          `${kind === "htfl" ? `HTFL プロジェクトを書き出しました: ${result}（Foling の「プロジェクトフォルダを選択」で開けます）` : `書き出しました: ${result}`}${notes.length ? `\n${notes.slice(0, 4).join("\n")}${notes.length > 4 ? `\nほか ${notes.length - 4} 件` : ""}` : ""}`,
           "info",
           isFolder ? { label: "フォルダーを開く", run: () => void revealFolder(folder).catch((error) => showError(String(error))) } : undefined,
         );
@@ -669,12 +817,51 @@ export default function App() {
   }, [showError, showToast, store]);
 
   const newProject = useCallback(
-    (template: "starter" | "blank") => {
+    (choice: NewProjectChoice | "starter") => {
       if (store.dirty && !window.confirm("保存していない変更があります。新しいプロジェクトを作りますか？（今の内容は「元に戻す」では戻せません）")) return;
-      store.load(template === "starter" ? createStarterProject() : createBlankProject(), null, true);
+      setNewOpen(false);
+      setMode("design");
+      if (choice === "starter") {
+        store.load(createStarterProject(), null, true);
+        return;
+      }
+      if (choice.kind === "book") store.load(createBookProject(choice, choice.direction, choice.title), null, true);
+      else store.load(choice.kind === "site-free" ? createFreeSiteProject() : createBlankProject(), null, true);
+      setPanel(choice.kind === "book" ? "pages" : "library");
+      // An empty artboard starts with the question "how should it be divided?".
+      setTemplateOpen(choice.kind !== "site-flow");
     },
     [store],
   );
+
+  // ---------- e-book pages ----------
+
+  const addPage = (copy: boolean) => {
+    const added = insertPage(project, screen.id, copy);
+    commit(() => added.project, { screenId: added.id });
+  };
+
+  const goToPage = (index: number) => {
+    const next = project.screens[index];
+    if (next) store.setScreen(next.id);
+  };
+
+  const deletePage = (id: string) => {
+    if (project.screens.length < 2) return;
+    const index = project.screens.findIndex((item) => item.id === id);
+    const next = project.screens[index + 1] ?? project.screens[index - 1];
+    commit((current) => ({ ...current, screens: current.screens.filter((item) => item.id !== id) }), { screenId: next.id });
+  };
+
+  const exportStarter = async (name: string, w: number, h: number) => {
+    const def = slotStarterModule(name, w, h);
+    try {
+      const result = await exportTextFile(`${def.name}.yaml`, moduleFileYaml([def], "# LandMs の区画に合わせたモジュールのひな形。Foling の modules/ に置いて作り込み、LandMs で読み込んでください。"), "yaml", "Foling module");
+      if (result) showToast(`ひな形を書き出しました: ${result}（Foling で中身を作り、「読み込む」で戻せます）`);
+    } catch (error) {
+      showError(`書き出しに失敗しました: ${String(error)}`);
+    }
+  };
 
   // ---------- updates ----------
 
@@ -819,6 +1006,9 @@ export default function App() {
         const dx = key === "arrowleft" ? -step : key === "arrowright" ? step : 0;
         const dy = key === "arrowup" ? -step : key === "arrowdown" ? step : 0;
         if (nudgeSelected(dx, dy)) event.preventDefault();
+      } else if (isBook && (key === "pageup" || key === "pagedown") && mode === "design") {
+        event.preventDefault();
+        goToPage(pageIndex + (key === "pagedown" ? 1 : -1));
       } else if (key === "escape") {
         if (tool !== "select") setTool("select");
         else selectParent();
@@ -861,12 +1051,14 @@ export default function App() {
           </button>
           {fileMenu && (
             <div className="menu" onMouseLeave={() => setFileMenu(false)} onClick={() => setFileMenu(false)}>
-              <button onClick={() => newProject("starter")}><FilePlus2 size={14} />新規（サンプル）</button>
-              <button onClick={() => newProject("blank")}><FilePlus2 size={14} />新規（空）</button>
+              <button onClick={() => setNewOpen(true)}><FilePlus2 size={14} />新規作成…</button>
+              <button onClick={() => newProject("starter")}><FilePlus2 size={14} />サンプルを開く</button>
               <button onClick={() => void open()}><FolderOpen size={14} />開く…<kbd>Ctrl+O</kbd></button>
               <button onClick={() => void save(false)}><Save size={14} />保存<kbd>Ctrl+S</kbd></button>
               {isDesktop && <button onClick={() => void save(true)}><Save size={14} />名前を付けて保存…<kbd>Ctrl+Shift+S</kbd></button>}
               <hr />
+              {isBook && <button onClick={() => setBookOpen(true)}><Settings2 size={14} />本の設定…</button>}
+              {isBook && <button onClick={() => void runExport("epub")}><BookOpen size={14} />電子書籍（EPUB）を書き出す</button>}
               <button onClick={() => void runExport("web")}><Upload size={14} />HTML / CSS / JS を書き出す</button>
               <button onClick={() => void runExport("single")}><Upload size={14} />1ファイルHTMLを書き出す</button>
               <button onClick={() => void runExport("htfl")}><Upload size={14} />HTFL プロジェクトを書き出す</button>
@@ -912,7 +1104,12 @@ export default function App() {
       {mode === "design" && (
         <aside className="left-panel">
           <div className="panel-tabs">
-            <button className={panel === "library" ? "active" : ""} onClick={() => setPanel("library")}>
+            {isBook && (
+              <button className={panel === "pages" ? "active" : ""} onClick={() => setPanel("pages")}>
+                <BookOpen size={14} />ページ
+              </button>
+            )}
+            <button className={panel === "library" || (panel === "pages" && !isBook) ? "active" : ""} onClick={() => setPanel("library")}>
               <Shapes size={14} />追加
             </button>
             <button className={panel === "layers" ? "active" : ""} onClick={() => setPanel("layers")}>
@@ -920,8 +1117,19 @@ export default function App() {
             </button>
           </div>
           <div className="panel-scroll">
-            {panel === "library" ? (
+            {panel === "pages" && isBook ? (
+              <Pages
+                project={project}
+                current={screen.id}
+                onSelect={(id) => store.setScreen(id)}
+                onAdd={addPage}
+                onMove={(id, to) => commit((current) => movePage(current, id, to))}
+                onDelete={deletePage}
+                onRename={(id, name) => commit((current) => ({ ...current, screens: current.screens.map((item) => (item.id === id ? { ...item, name } : item)) }), { key: `page-name-${id}` })}
+              />
+            ) : panel !== "layers" ? (
               <Library
+                onOpenTemplates={() => setTemplateOpen(true)}
                 project={project}
                 drag={drag}
                 onAddModule={(name) => addModule(name)}
@@ -949,6 +1157,28 @@ export default function App() {
         {mode === "design" ? (
           <>
             <div className="canvas-toolbar">
+              {isBook ? (
+                <div className="page-nav">
+                  <button onClick={() => goToPage(pageIndex - 1)} disabled={pageIndex <= 0} title="前のページ（Page Up）" aria-label="前のページ">
+                    <ChevronLeft size={15} />
+                  </button>
+                  <span>
+                    <strong>{pageIndex + 1}</strong> / {project.screens.length}
+                  </span>
+                  <button onClick={() => goToPage(pageIndex + 1)} disabled={pageIndex >= project.screens.length - 1} title="次のページ（Page Down）" aria-label="次のページ">
+                    <ChevronRight size={15} />
+                  </button>
+                  <button onClick={() => addPage(false)} title="次に白いページを追加">
+                    <Plus size={14} />ページ
+                  </button>
+                  <button onClick={() => setBookOpen(true)} title="書名・著者・ページの大きさ">
+                    <Settings2 size={14} />本の設定
+                  </button>
+                  <button className="page-export" onClick={() => void runExport("epub")}>
+                    <BookOpen size={14} />EPUB
+                  </button>
+                </div>
+              ) : (
               <div className="screen-tabs">
                 {project.screens.map((item) => {
                   const warned = issues.some((issue) => issue.screenIds.includes(item.id));
@@ -968,6 +1198,7 @@ export default function App() {
                   <Plus size={14} />
                 </button>
               </div>
+              )}
               {screenIssues.length > 0 && (
                 <div className="issue-banner">
                   <TriangleAlert size={14} />
@@ -980,10 +1211,10 @@ export default function App() {
             <div className={`canvas-area ${screenIssues.length ? "has-issues" : ""}`} onClick={(event) => event.target === event.currentTarget && select(null)}>
               <div className="canvas-label">
                 <span>
-                  <ScreenIcon icon={screen.icon} size={12} /> {screen.name}
+                  {isBook ? <BookOpen size={12} /> : <ScreenIcon icon={screen.icon} size={12} />} {isBook ? pageTitle(screen, pageIndex) : screen.name}
                 </span>
                 <small>
-                  {screen.canvasWidth}px · {describeCondition(screen)}
+                  {isBook ? `${screen.canvasWidth} × ${screen.canvasHeight}` : `${screen.canvasWidth}px · ${describeCondition(screen)}`}
                 </small>
               </div>
               <Canvas
@@ -1007,6 +1238,9 @@ export default function App() {
               />
             </div>
             <div className="tool-palette" role="toolbar" aria-label="ツール">
+              <button onClick={() => setTemplateOpen(true)} title="レイアウトを選ぶ（区画に分ける）">
+                <LayoutTemplate size={17} strokeWidth={1.8} />
+              </button>
               {tools.map((entry) => {
                 const Icon = entry.icon;
                 return (
@@ -1055,6 +1289,12 @@ export default function App() {
             onSetFrameMode={setFrameMode}
             onReorder={reorderSelected}
             onAlign={alignSelected}
+            onPlaceModule={placeModule}
+            onClearToSlot={clearToSlot}
+            onOpenTemplates={() => setTemplateOpen(true)}
+            onPlaceImage={() => void addShape("image")}
+            onImportModules={() => setFolingOpen(true)}
+            onExportStarter={(name, w, h) => void exportStarter(name, w, h)}
           />
         </aside>
       )}
@@ -1078,6 +1318,27 @@ export default function App() {
           onSave={saveScreen}
           onDelete={deleteScreen}
           createDraft={() => ({ id: newId("s"), name: `Screen ${project.screens.length + 1}`, icon: "desktop", canvasWidth: 1024, canvasHeight: 768, minWidth: null, maxWidth: null, root: createRoot() })}
+        />
+      )}
+      {newOpen && <NewProjectDialog onCreate={newProject} onClose={() => setNewOpen(false)} />}
+      {bookOpen && project.book && (
+        <BookDialog project={project} onChange={(change, key) => commit(change, { key })} onResize={(w, h) => commit((current) => resizePages(current, w, h))} onClose={() => setBookOpen(false)} />
+      )}
+      {templateOpen && (
+        <TemplateDialog
+          key={`${templateTarget.w}x${templateTarget.h}`}
+          width={templateTarget.w}
+          height={templateTarget.h}
+          fixedSize={templateTarget.kind === "fill" || templateTarget.kind === "page"}
+          note={
+            templateTarget.kind === "fill"
+              ? "選んだ枠を区画に分けます。区画をクリックすると、合うモジュールを選べます。"
+              : templateTarget.kind === "page"
+                ? "次に新しいページを追加して、区画に分けます。"
+                : "区画に分けた段を追加します。区画をクリックすると、合うモジュールを選べます。"
+          }
+          onPick={applyTemplate}
+          onClose={() => setTemplateOpen(false)}
         />
       )}
       {folingOpen && (

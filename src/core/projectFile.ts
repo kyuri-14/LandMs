@@ -7,9 +7,11 @@
 import { builtinByName } from "./builtins";
 import { normalizeSnapshot } from "./foling";
 import { DEFAULT_PLACEMENT } from "./layout";
+import { DEFAULT_BOX, maskKinds } from "./masks";
 import { createRoot } from "./project";
 import { createShape } from "./shapes";
-import type { AxisSize, FrameNode, LayoutNode, Placement, Project, Screen, ShapeKind, ShapeNode } from "./types";
+import { deepClone, newBookId } from "./tree";
+import type { AxisSize, BookSettings, FrameNode, LayoutNode, ModuleBox, Placement, Project, Screen, ShapeKind, ShapeNode } from "./types";
 
 export const PROJECT_EXTENSION = "landms";
 
@@ -48,6 +50,7 @@ function placement(value: unknown): Placement | undefined {
     vertical: oneOf(raw.vertical, ["top", "bottom", "center", "stretch", "scale"] as const, "top"),
     pw: Math.max(0, finite(raw.pw, 0)),
     ph: Math.max(0, finite(raw.ph, 0)),
+    ...(raw.keepRatio === true ? { keepRatio: true } : {}),
   };
 }
 
@@ -55,6 +58,41 @@ function placement(value: unknown): Placement | undefined {
 function withPlacement(value: unknown): { place?: Placement } {
   const place = placement(value);
   return place ? { place } : {};
+}
+
+function moduleBox(value: unknown): { box?: ModuleBox } {
+  if (!value || typeof value !== "object") return {};
+  const raw = value as Record<string, unknown>;
+  const d = DEFAULT_BOX;
+  return {
+    box: {
+      shape: oneOf(raw.shape, maskKinds, d.shape),
+      radius: Math.max(0, finite(raw.radius, d.radius)),
+      inset: raw.inset !== false,
+      padding: Math.max(0, finite(raw.padding, d.padding)),
+      background: typeof raw.background === "string" ? raw.background : d.background,
+      color: typeof raw.color === "string" ? raw.color : d.color,
+      align: oneOf(raw.align, ["fill", "start", "center", "end"] as const, d.align),
+      scale: Math.min(10, Math.max(0.05, finite(raw.scale, d.scale))),
+      scaleWithSize: raw.scaleWithSize === true,
+    },
+  };
+}
+
+function book(value: unknown): { book?: BookSettings } {
+  if (!value || typeof value !== "object") return {};
+  const raw = value as Record<string, unknown>;
+  const text = (key: string) => (typeof raw[key] === "string" ? (raw[key] as string) : "");
+  return {
+    book: {
+      identifier: text("identifier") || newBookId(),
+      author: text("author"),
+      publisher: text("publisher"),
+      direction: raw.direction === "rtl" ? "rtl" : "ltr",
+      spread: raw.spread === true,
+      cover: text("cover"),
+    },
+  };
 }
 
 function shape(raw: Record<string, unknown>, id: string, name: string, hidden: boolean): ShapeNode {
@@ -74,6 +112,7 @@ function shape(raw: Record<string, unknown>, id: string, name: string, hidden: b
     radius: Math.max(0, finite(raw.radius, base.radius)),
     opacity: Math.min(100, Math.max(0, finite(raw.opacity, base.opacity))),
     shadow: oneOf(raw.shadow, ["none", "soft", "hard"] as const, "none"),
+    ...(maskKinds.includes(raw.mask as never) && raw.mask !== "none" ? { mask: raw.mask as ShapeNode["mask"] } : {}),
     text: {
       ...text,
       content: typeof text.content === "string" ? text.content : base.text.content,
@@ -110,6 +149,7 @@ function node(value: unknown, where: string): LayoutNode {
       height: size(raw.height, { mode: "hug", value: 0 }),
       hidden,
       ...withPlacement(raw.place),
+      ...moduleBox(raw.box),
     };
   }
   return frame(raw, where);
@@ -135,6 +175,9 @@ function frame(raw: Record<string, unknown>, where: string): FrameNode {
     style: { ...base.style, ...((raw.style as object) ?? {}) },
     hidden: raw.hidden === true,
     ...withPlacement(raw.place),
+    ...(raw.slot && typeof raw.slot === "object"
+      ? { slot: { shape: oneOf((raw.slot as Record<string, unknown>).shape, maskKinds, "none"), radius: Math.max(0, finite((raw.slot as Record<string, unknown>).radius, 0)) } }
+      : {}),
     children,
   };
 }
@@ -173,9 +216,14 @@ export function parseProject(text: string): Project {
   for (const [name, entry] of Object.entries((raw.modules as Record<string, unknown>) ?? {})) {
     const value = entry as { def?: { name?: unknown; snapshot?: unknown; css?: unknown }; source?: unknown; origin?: unknown };
     if (!value?.def) continue;
+    // Built-in modules always come from this version of LandMs, so fixes reach older projects.
+    if (builtinByName[name]) {
+      modules[name] = { def: deepClone(builtinByName[name].def), source: "builtin" };
+      continue;
+    }
     modules[name] = {
       def: { name, snapshot: normalizeSnapshot(value.def.snapshot, name), css: typeof value.def.css === "string" ? value.def.css : "" },
-      source: value.source === "builtin" || builtinByName[name] ? "builtin" : "imported",
+      source: "imported",
       ...(typeof value.origin === "string" ? { origin: value.origin } : {}),
     };
   }
@@ -203,5 +251,6 @@ export function parseProject(text: string): Project {
     screens,
     modules,
     assets,
+    ...book(raw.book),
   };
 }

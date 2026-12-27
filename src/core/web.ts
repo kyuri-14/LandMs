@@ -21,6 +21,8 @@ export type WebOptions = BuildOptions & {
   scripts?: boolean;
   /** Extra CSS appended after everything else (editor chrome). */
   extraCss?: string;
+  /** Write well-formed XML (EPUB pages): `<img … />`, `required="required"`. */
+  xhtml?: boolean;
 };
 
 function rustLines(text: string): string[] {
@@ -130,7 +132,8 @@ export function renderWeb(project: Project, tree: HtflTree, options: WebOptions 
     if (classes.length) open += ` class="${escapeAttr(classes.join(" "))}"`;
     for (const [key, value] of Object.entries(attributes)) {
       if (key === "id" || key === "class" || key === "style") continue;
-      open += value === "" && BOOLEAN_ATTRIBUTES.has(key) ? ` ${key}` : ` ${key}="${escapeAttr(substituteVariables(value, vars))}"`;
+      if (value === "" && BOOLEAN_ATTRIBUTES.has(key)) open += options.xhtml ? ` ${key}="${key}"` : ` ${key}`;
+      else open += ` ${key}="${escapeAttr(substituteVariables(value, vars))}"`;
     }
     if (emitScripts && cfg.js?.trim()) {
       jsCounter += 1;
@@ -138,10 +141,11 @@ export function renderWeb(project: Project, tree: HtflTree, options: WebOptions 
       open += ` data-htfl-id="${hook}"`;
       scripts.push([hook, cfg.js]);
     }
-    open += ">";
+    if (options.xhtml && tag === "svg" && attributes.xmlns === undefined) open += ' xmlns="http://www.w3.org/2000/svg"';
+    open += options.xhtml && VOID_TAGS.has(tag) ? " />" : ">";
     // Foling emits configured <link> entries as the first children of the element.
     const linkTags = (cfg.links ?? []).map(
-      (link) => `${"  ".repeat(depth + 1)}<link rel="${escapeAttr(link.rel)}" href="${escapeAttr(link.href)}"${link.type ? ` type="${escapeAttr(link.type)}"` : ""}>\n`,
+      (link) => `${"  ".repeat(depth + 1)}<link rel="${escapeAttr(link.rel)}" href="${escapeAttr(link.href)}"${link.type ? ` type="${escapeAttr(link.type)}"` : ""}${options.xhtml ? " /" : ""}>\n`,
     );
     if (VOID_TAGS.has(tag)) return `${pad}${open}${inPre ? "" : "\n"}`;
 

@@ -6,6 +6,7 @@
 // the drawing attributes as its `css:` block.
 
 import { placeholderImage } from "./builtins";
+import { maskDeclarations } from "./masks";
 import { px, sizingDeclarations, type ParentContext } from "./layout";
 import { newId } from "./tree";
 import type { AxisSize, FolingNodeConfig, FolingSnapshot, FontFamily, ShapeKind, ShapeNode } from "./types";
@@ -88,7 +89,9 @@ export function shapeDeclarations(shape: ShapeNode, parent: ParentContext): stri
   if (kind === "line") decls.push(`background-color: ${shape.stroke};`);
   else if (kind !== "image" && shape.fill && shape.fill !== "transparent") decls.push(`background-color: ${shape.fill};`);
   if (kind !== "line" && shape.strokeWidth > 0) decls.push(`border: ${px(shape.strokeWidth)} solid ${shape.stroke};`);
+  const masked = (kind === "rect" || kind === "image") && shape.mask && shape.mask !== "none" ? shape.mask : null;
   if (kind === "ellipse") decls.push("border-radius: 50%;");
+  else if (masked) decls.push(...maskDeclarations(masked, shape.radius));
   else if (shape.radius > 0) decls.push(`border-radius: ${px(shape.radius)};`);
   if (shape.opacity < 100) decls.push(`opacity: ${round(Math.max(0, shape.opacity) / 100, 2)};`);
   if (shape.shadow === "soft") decls.push("box-shadow: 0 12px 32px rgba(0, 0, 0, .18);");
@@ -104,6 +107,7 @@ export function shapeDeclarations(shape: ShapeNode, parent: ParentContext): stri
     if (text.italic) decls.push("font-style: italic;");
     if (text.underline) decls.push("text-decoration: underline;");
     if (text.color && text.color !== "inherit") decls.push(`color: ${text.color};`);
+    if (text.vertical) decls.push("writing-mode: vertical-rl;", "text-orientation: mixed;");
     if (text.align !== "left") decls.push(`text-align: ${text.align};`);
     decls.push(`line-height: ${round(text.lineHeight, 2)};`);
     if (text.letterSpacing) decls.push(`letter-spacing: ${round(text.letterSpacing / 1000)}em;`);

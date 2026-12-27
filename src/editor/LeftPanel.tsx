@@ -37,6 +37,7 @@ import {
   Slash,
   Sparkles,
   Square,
+  SquareDashed,
   TextCursorInput,
   Trash2,
   Type,
@@ -103,6 +104,7 @@ const shapeDescriptions: Record<ShapeKind, string> = {
 type LibraryProps = {
   project: Project;
   drag: MutableRefObject<DragPayload | null>;
+  onOpenTemplates: () => void;
   onAddModule: (name: string) => void;
   onAddFrame: (preset: FramePreset) => void;
   onAddShape: (kind: ShapeKind) => void;
@@ -116,7 +118,7 @@ function startDrag(event: React.DragEvent, drag: MutableRefObject<DragPayload | 
   event.dataTransfer.effectAllowed = "copyMove";
 }
 
-export function Library({ project, drag, onAddModule, onAddFrame, onAddShape, onImport, onRemoveImported }: LibraryProps) {
+export function Library({ project, drag, onOpenTemplates, onAddModule, onAddFrame, onAddShape, onImport, onRemoveImported }: LibraryProps) {
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
   const matches = (text: string) => !q || text.toLowerCase().includes(q);
@@ -130,9 +132,19 @@ export function Library({ project, drag, onAddModule, onAddFrame, onAddShape, on
         <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="モジュールを検索" />
       </label>
 
+      {!q && (
+        <button className="template-entry" onClick={onOpenTemplates}>
+          <LayoutTemplate size={18} strokeWidth={1.6} />
+          <span>
+            <strong>レイアウトを選ぶ</strong>
+            <small>区画に分けて、合うモジュールを入れる</small>
+          </span>
+        </button>
+      )}
+
       <h3 className="library-heading">
-        <span>レイアウト</span>
-        <small>flex で並べる枠</small>
+        <span>枠</span>
+        <small>flex で並べる / 自由に置く</small>
       </h3>
       <div className="module-grid">
         {framePresets
@@ -297,7 +309,9 @@ export function Layers({ screen, selection, drag, onSelect, onToggleHidden, onRe
     const isFrame = node.kind === "frame";
     const open = isFrame && (!collapsed.has(node.id) || ancestors.has(node.id));
     const Icon = isFrame
-      ? isFree(node as FrameNode)
+      ? (node as FrameNode).slot
+        ? SquareDashed
+        : isFree(node as FrameNode)
         ? Move
         : (node as FrameNode).layout.direction.startsWith("row")
           ? ArrowRightToLine
@@ -381,7 +395,7 @@ export function Layers({ screen, selection, drag, onSelect, onToggleHidden, onRe
           ) : (
             <span className="layer-name">{node.name}</span>
           )}
-          {node.kind === "frame" && <small className="layer-tag">{isRoot ? `${screen.canvasWidth}px` : isFree(node) ? "自由" : node.tag}</small>}
+          {node.kind === "frame" && <small className="layer-tag">{isRoot ? `${screen.canvasWidth}px` : node.slot ? "空き" : isFree(node) ? "自由" : node.tag}</small>}
           {!isRoot && (
             <button
               className="layer-eye"

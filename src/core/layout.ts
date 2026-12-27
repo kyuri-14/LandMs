@@ -10,7 +10,8 @@
 //   • free frames place children anywhere (Illustrator / InDesign); a child
 //     is `position: absolute` with its Placement and constraints.
 
-import type { AxisSize, FlexDirection, FrameNode, ModuleNode, Placement } from "./types";
+import { maskByKind, maskDeclarations } from "./masks";
+import type { AxisSize, FlexDirection, FrameNode, ModuleBox, ModuleNode, Placement } from "./types";
 
 export type ParentContext = { mode: "flex"; direction: FlexDirection } | { mode: "free" };
 /** A plain direction is accepted as shorthand for a flex parent. */
@@ -68,6 +69,11 @@ function fromCenter(offset: number): string {
   return rounded > 0 ? `calc(50% + ${rounded}px)` : `calc(50% - ${-rounded}px)`;
 }
 
+export type SizingOptions = {
+  /** Centre without `transform` (it would trap a module's page-wide menu inside the module). */
+  avoidTransform?: boolean;
+};
+
 /**
  * CSS for a child of a free frame. Horizontal constraints:
  *   left    → keeps its distance from the left edge
@@ -77,7 +83,7 @@ function fromCenter(offset: number): string {
  *   scale   → position and width are percentages of the frame
  * Vertical constraints work the same way with top / bottom.
  */
-export function placementDeclarations(place: Placement | undefined, width: AxisSize, height: AxisSize): string[] {
+export function placementDeclarations(place: Placement | undefined, width: AxisSize, height: AxisSize, options: SizingOptions = {}): string[] {
   const p = place ?? DEFAULT_PLACEMENT;
   const decls = ["position: absolute;"];
   let shiftX = false;
@@ -88,8 +94,8 @@ export function placementDeclarations(place: Placement | undefined, width: AxisS
       decls.push(`right: ${px(p.pw - p.x - p.w)};`);
       break;
     case "center":
-      decls.push(`left: ${fromCenter(p.x + p.w / 2 - p.pw / 2)};`);
-      shiftX = true;
+      decls.push(`left: ${fromCenter(options.avoidTransform ? p.x - p.pw / 2 : p.x + p.w / 2 - p.pw / 2)};`);
+      shiftX = !options.avoidTransform;
       break;
     case "stretch":
       decls.push(`left: ${px(p.x)};`, `right: ${px(p.pw - p.x - p.w)};`);
@@ -105,8 +111,8 @@ export function placementDeclarations(place: Placement | undefined, width: AxisS
       decls.push(`bottom: ${px(p.ph - p.y - p.h)};`);
       break;
     case "center":
-      decls.push(`top: ${fromCenter(p.y + p.h / 2 - p.ph / 2)};`);
-      shiftY = true;
+      decls.push(`top: ${fromCenter(options.avoidTransform ? p.y - p.ph / 2 : p.y + p.h / 2 - p.ph / 2)};`);
+      shiftY = !options.avoidTransform;
       break;
     case "stretch":
       decls.push(`top: ${px(p.y)};`, `bottom: ${px(p.ph - p.y - p.h)};`);
@@ -118,10 +124,16 @@ export function placementDeclarations(place: Placement | undefined, width: AxisS
       decls.push(`top: ${px(p.y)};`);
   }
 
+  // Shrinks with the frame but keeps its proportions, and stays in the middle of its share when the frame is wider.
+  const keepRatio = p.horizontal === "scale" && !!p.keepRatio && p.w > 0 && p.h > 0;
+  if (keepRatio) {
+    decls.push(`right: ${percent(p.pw - p.x - p.w, p.pw)};`, `max-width: ${px(p.w)};`, `aspect-ratio: ${round(p.w)} / ${round(p.h)};`, "margin-inline: auto;");
+  }
   // "hug" lets the content decide (point text, modules); anything else is the placed size.
   // An absolutely positioned box would otherwise shrink to the space left before the
   // frame's right edge and wrap its text; max-content keeps the width it has in a flex row.
-  if (p.horizontal === "scale") decls.push(`width: ${percent(p.w, p.pw)};`);
+  if (keepRatio) decls.push("width: auto;", "height: auto;");
+  else if (p.horizontal === "scale") decls.push(`width: ${percent(p.w, p.pw)};`);
   else if (p.horizontal !== "stretch") {
     if (width.mode === "hug") decls.push("width: max-content;");
     else {
@@ -129,12 +141,19 @@ export function placementDeclarations(place: Placement | undefined, width: AxisS
       if (value > 0) decls.push(`width: ${px(value)};`);
     }
   }
-  if (p.vertical === "scale") decls.push(`height: ${percent(p.h, p.ph)};`);
+  if (keepRatio) {
+    // The height follows from the width.
+  } else if (p.vertical === "scale") decls.push(`height: ${percent(p.h, p.ph)};`);
   else if (p.vertical !== "stretch" && height.mode !== "hug") {
     const value = height.mode === "fixed" ? height.value : p.h;
     if (value > 0) decls.push(`height: ${px(value)};`);
   }
 
+  pushTransform(decls, p, shiftX, shiftY);
+  return decls;
+}
+
+function pushTransform(decls: string[], p: Placement, shiftX: boolean, shiftY: boolean): void {
   const transforms: string[] = [];
   if (shiftX && shiftY) transforms.push("translate(-50%, -50%)");
   else if (shiftX) transforms.push("translateX(-50%)");
@@ -142,7 +161,6 @@ export function placementDeclarations(place: Placement | undefined, width: AxisS
   if (round(p.rotation) !== 0) transforms.push(`rotate(${round(p.rotation)}deg)`);
   if (p.flipX || p.flipY) transforms.push(`scale(${p.flipX ? -1 : 1}, ${p.flipY ? -1 : 1})`);
   if (transforms.length) decls.push(`transform: ${transforms.join(" ")};`);
-  return decls;
 }
 
 /**
@@ -153,13 +171,13 @@ export function placementDeclarations(place: Placement | undefined, width: AxisS
  *   fill → grows to take the free space, hug → content size, fixed → px.
  * - cross axis: fill → stretches to the parent, hug → content size, fixed → px.
  */
-export function sizingDeclarations(width: AxisSize, height: AxisSize, parent: ParentArg, place?: Placement): string[] {
+export function sizingDeclarations(width: AxisSize, height: AxisSize, parent: ParentArg, place?: Placement, options: SizingOptions = {}): string[] {
   const context = toParentContext(parent);
   if (context === null) {
     // Screen root: always as wide as the viewport, at least one screen tall.
     return ["width: 100%;", "min-height: 100vh;"];
   }
-  if (context.mode === "free") return placementDeclarations(place, width, height);
+  if (context.mode === "free") return placementDeclarations(place, width, height, options);
 
   const decls: string[] = [];
   const row = isRowDirection(context.direction);
@@ -221,19 +239,75 @@ export function frameDeclarations(frame: FrameNode, parent: ParentArg): string[]
   if (style.color && style.color !== "inherit") decls.push(`color: ${style.color};`);
   if (style.radius) decls.push(`border-radius: ${px(style.radius)};`);
   if (style.borderWidth) decls.push(`border: ${px(style.borderWidth)} solid ${style.borderColor || "currentColor"};`);
+  if (frame.slot) decls.push(...maskDeclarations(frame.slot.shape, frame.slot.radius));
   if (style.clip) decls.push("overflow: hidden;");
   if (style.sticky && context?.mode !== "free") decls.push("position: sticky;", "top: 0;", "z-index: 50;");
   return decls;
 }
 
-export function moduleDeclarations(module: ModuleNode, parent: ParentArg): string[] {
+/** Is this axis given by the layout rather than by the module's content? */
+function definite(size: AxisSize, constraint: string | undefined, free: boolean): boolean {
+  return size.mode !== "hug" || (free && (constraint === "stretch" || constraint === "scale"));
+}
+
+export type ModuleOptions = {
+  /** The module opens page-wide layers (menus, dialogs): see `hasPageOverlay`. */
+  overlay?: boolean;
+};
+
+export function moduleDeclarations(module: ModuleNode, parent: ParentArg, options: ModuleOptions = {}): string[] {
   const context = toParentContext(parent);
-  const decls = sizingDeclarations(module.width, module.height, context, module.place);
+  const decls = sizingDeclarations(module.width, module.height, context, module.place, { avoidTransform: options.overlay });
   // Foling modules are written for normal block flow, where `margin: 0 auto`
   // centres a max-width box. In a flex column those auto margins cancel
   // `align-self: stretch` and the module collapses to its content width, so
   // "fill" also sets the width explicitly to keep the block-flow result.
   if (context?.mode === "flex" && !isRowDirection(context.direction) && module.width.mode === "fill") decls.push("width: 100%;");
+  // A height set by hand wins over the module's own minimum.
+  if (module.height.mode === "fixed") decls.push("min-height: 0;");
+  return decls;
+}
+
+/** Outer element of a boxed module: size, position and outline. */
+export function boxDeclarations(module: ModuleNode, box: ModuleBox, parent: ParentArg, options: ModuleOptions = {}): string[] {
+  const context = toParentContext(parent);
+  const free = context?.mode === "free";
+  const decls = sizingDeclarations(module.width, module.height, context, module.place, { avoidTransform: options.overlay });
+  const fixedWidth = definite(module.width, module.place?.horizontal, free);
+  const fixedHeight = definite(module.height, module.place?.vertical, free);
+  const mask = maskByKind[box.shape];
+  const inset = box.inset ? mask.inset : ([0, 0, 0, 0] as const);
+  const track = (before: number, after: number, middle: string) => (before || after ? `${before}% ${middle} ${after}%` : middle);
+  decls.push(
+    "display: grid;",
+    `grid-template-columns: ${track(inset[3], inset[1], fixedWidth ? "minmax(0, 1fr)" : "auto")};`,
+    `grid-template-rows: ${track(inset[0], inset[2], fixedHeight ? "minmax(0, 1fr)" : "auto")};`,
+  );
+  if (box.padding) decls.push(`padding: ${px(box.padding)};`);
+  if (box.background && box.background !== "transparent") decls.push(`background-color: ${box.background};`);
+  if (box.color && box.color !== "inherit") decls.push(`color: ${box.color};`);
+  // Text sizes written in `cqi` follow the box instead of the window.
+  if (fixedWidth && !options.overlay) decls.push("container-type: inline-size;");
+  if (!mask.clip || !options.overlay) decls.push(...maskDeclarations(box.shape, box.radius));
+  if (box.shape !== "none" && !mask.clip) decls.push("overflow: hidden;");
+  return decls;
+}
+
+/** The module inside its box. */
+export function boxedModuleDeclarations(module: ModuleNode, box: ModuleBox, parent: ParentArg): string[] {
+  const free = toParentContext(parent)?.mode === "free";
+  const fixedWidth = definite(module.width, module.place?.horizontal, free);
+  const fixedHeight = definite(module.height, module.place?.vertical, free);
+  const decls: string[] = [];
+  if (box.inset && maskByKind[box.shape].inset.some(Boolean)) decls.push("grid-area: 2 / 2;");
+  // The box decides the size now: undo limits written for a page (max-width: 42em …).
+  if (fixedWidth) decls.push("width: 100%;", "min-width: 0;", "max-width: none;");
+  if (fixedHeight) {
+    decls.push("min-height: 0;");
+    if (box.align === "fill") decls.push("height: 100%;");
+    else decls.push(`align-self: ${box.align};`);
+  }
+  if (box.scale !== 1) decls.push(`zoom: ${round(box.scale, 3)};`);
   return decls;
 }
 

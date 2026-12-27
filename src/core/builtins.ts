@@ -70,6 +70,16 @@ const BUTTON_CSS = `.lm-btn { display: inline-flex; align-items: center; justify
 .lm-btn--dark { background: var(--lm-ink, #17201d); color: var(--lm-paper, #f2f0e9); }
 .lm-btn--lg { min-height: 56px; padding: 0 30px; font-size: 17px; }`;
 
+const writingParam: ModuleParam = {
+  kind: "style",
+  prop: "writing-mode",
+  label: "文字の向き",
+  options: [
+    { value: "", label: "横書き" },
+    { value: "vertical-rl", label: "縦書き" },
+  ],
+};
+
 const alignOptions: ParamOption[] = [
   { value: "", label: "既定" },
   { value: "left", label: "左揃え" },
@@ -198,7 +208,7 @@ document.addEventListener('keydown', function (event) { if (event.key === 'Escap
       ),
     ),
     css: `.lm-drawer { position: relative; display: inline-flex; }
-.lm-drawer__toggle { display: inline-flex; flex-direction: column; justify-content: center; gap: 5px; width: 44px; height: 44px; padding: 0 12px; border: 0; border-radius: 10px; background: var(--lm-ink, #17201d); cursor: pointer; }
+.lm-drawer__toggle { display: inline-flex; flex-direction: column; justify-content: center; gap: 5px; flex: 1 1 auto; min-width: 44px; min-height: 44px; padding: 0 12px; border: 0; border-radius: 10px; background: var(--lm-ink, #17201d); cursor: pointer; }
 .lm-drawer__bar { display: block; height: 2px; border-radius: 2px; background: var(--lm-paper, #f2f0e9); }
 .lm-drawer__overlay { position: fixed; inset: 0; z-index: 1000; background: rgba(10, 14, 12, .5); opacity: 0; visibility: hidden; transition: opacity .25s ease, visibility .25s ease; }
 .lm-drawer__panel { position: fixed; top: 0; right: 0; z-index: 1001; display: flex; flex-direction: column; gap: 8px; width: min(320px, 85vw); height: 100%; padding: 20px; background: var(--lm-ink, #17201d); color: var(--lm-paper, #f2f0e9); box-shadow: -12px 0 40px rgba(0, 0, 0, .25); transform: translateX(100%); visibility: hidden; transition: transform .3s ease, visibility .3s ease; }
@@ -242,13 +252,18 @@ const hero: BuiltinModule = {
         ]),
       ]),
     ),
-    css: `.lm-hero { display: flex; flex-direction: column; gap: 22px; padding: clamp(48px, 9vw, 120px) clamp(20px, 5vw, 64px); }
+    css: `.lm-hero { display: flex; flex-direction: column; justify-content: center; gap: 22px; padding: clamp(48px, 9vw, 120px) clamp(20px, 5vw, 64px); }
 .lm-hero__eyebrow { font-size: 12px; font-weight: 700; letter-spacing: .16em; opacity: .7; }
 .lm-hero__title { max-width: 14ch; font-size: clamp(38px, 6.4vw, 84px); font-weight: 800; line-height: 1.02; letter-spacing: -.035em; }
 .lm-hero__lead { max-width: 38em; font-size: clamp(16px, 1.6vw, 19px); line-height: 1.7; opacity: .82; }
 .lm-hero__actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 8px; }
 .lm-hero--center { align-items: center; text-align: center; }
 .lm-hero--center .lm-hero__actions { justify-content: center; }
+@container (min-width: 1px) {
+  .lm-hero { gap: clamp(12px, 3cqi, 22px); padding: clamp(16px, 6cqi, 96px) clamp(16px, 5cqi, 64px); }
+  .lm-hero__title { font-size: clamp(24px, 8cqi, 84px); }
+  .lm-hero__lead { font-size: clamp(14px, 2.2cqi, 19px); }
+}
 ${BUTTON_CSS}`,
   },
 };
@@ -272,6 +287,7 @@ const heading: BuiltinModule = {
       ],
     },
     { kind: "style", prop: "text-align", label: "揃え", options: alignOptions },
+    writingParam,
   ],
   def: {
     name: "heading",
@@ -279,7 +295,13 @@ const heading: BuiltinModule = {
     css: `.lm-heading { font-size: clamp(26px, 3.4vw, 44px); font-weight: 750; line-height: 1.15; letter-spacing: -.025em; }
 h1.lm-heading { font-size: clamp(34px, 5vw, 64px); }
 h3.lm-heading { font-size: clamp(20px, 2.2vw, 28px); }
-h4.lm-heading { font-size: 18px; }`,
+h4.lm-heading { font-size: 18px; }
+@container (min-width: 1px) {
+  .lm-heading { font-size: clamp(20px, 6cqi, 44px); }
+  h1.lm-heading { font-size: clamp(24px, 8cqi, 64px); }
+  h3.lm-heading { font-size: clamp(17px, 4cqi, 28px); }
+  h4.lm-heading { font-size: 18px; }
+}`,
   },
 };
 
@@ -292,6 +314,7 @@ const text: BuiltinModule = {
   height: hug,
   params: [
     { kind: "style", prop: "text-align", label: "揃え", options: alignOptions },
+    writingParam,
     {
       kind: "style",
       prop: "font-size",
@@ -461,10 +484,10 @@ restart();`,
         ],
       ),
     ),
-    css: `.lm-carousel { position: relative; overflow: hidden; border-radius: 18px; background: #0f1412; color: #fff; }
-.lm-carousel__viewport { height: 100%; overflow: hidden; }
-.lm-carousel__track { display: flex; height: 100%; transition: transform .5s cubic-bezier(.2, .7, .2, 1); }
-.lm-carousel__slide { position: relative; flex: 0 0 100%; min-height: 380px; margin: 0; }
+    css: `.lm-carousel { position: relative; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); min-height: 380px; overflow: hidden; border-radius: 18px; background: #0f1412; color: #fff; }
+.lm-carousel__viewport { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); overflow: hidden; }
+.lm-carousel__track { display: flex; transition: transform .5s cubic-bezier(.2, .7, .2, 1); }
+.lm-carousel__slide { position: relative; flex: 0 0 100%; margin: 0; }
 .lm-carousel__img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .lm-carousel__caption { position: absolute; right: 0; bottom: 0; left: 0; display: flex; flex-direction: column; gap: 6px; padding: 40px 32px 48px; background: linear-gradient(transparent, rgba(0, 0, 0, .55)); }
 .lm-carousel__caption strong { font-size: 26px; font-weight: 750; letter-spacing: -.02em; }
@@ -557,7 +580,7 @@ const image: BuiltinModule = {
       ]),
     ),
     css: `.lm-image { display: flex; flex-direction: column; gap: 10px; margin: 0; }
-.lm-image__img { width: 100%; height: auto; border-radius: 16px; object-fit: cover; }
+.lm-image__img { flex: 1 1 auto; width: 100%; height: auto; min-height: 0; border-radius: 16px; object-fit: cover; }
 .lm-image--wide .lm-image__img { aspect-ratio: 16 / 9; }
 .lm-image--photo .lm-image__img { aspect-ratio: 4 / 3; }
 .lm-image--square .lm-image__img { aspect-ratio: 1 / 1; }

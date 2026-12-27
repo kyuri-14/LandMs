@@ -14,6 +14,15 @@ export function newId(prefix = "n"): string {
   return `${prefix}_${time}${random}${counter.toString(36)}`;
 }
 
+/** Identifier for a new e-book (EPUB `dc:identifier`). */
+export function newBookId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `urn:uuid:${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 export function deepClone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
@@ -127,6 +136,12 @@ export function cloneWithNewIds<T extends LayoutNode>(node: T): T {
   };
   walk(copy);
   return copy;
+}
+
+/** Template regions that nothing has been put into yet. */
+export function countEmptySlots(project: Project): number {
+  const visit = (frame: FrameNode): number => frame.children.reduce((sum, child) => sum + (child.kind === "frame" && !child.hidden ? (child.slot ? 1 : 0) + visit(child) : 0), 0);
+  return project.screens.reduce((sum, screen) => sum + visit(screen.root), 0);
 }
 
 export function flattenTree(root: FrameNode): NodeLocation[] {

@@ -110,6 +110,8 @@ body { -webkit-user-select: none; user-select: none; }
 .lm-screen { min-height: var(--lm-canvas-height) !important; }
 [data-lm-empty] { min-height: 72px; min-width: 72px; outline: 1px dashed rgba(82, 104, 255, .55); outline-offset: -1px;
   background-image: repeating-linear-gradient(45deg, rgba(82, 104, 255, .07) 0 6px, transparent 6px 12px); }
+[data-lm-slot][data-lm-empty] { min-width: 0; min-height: 0; justify-content: center; align-items: center; overflow: hidden; cursor: pointer; }
+[data-lm-slot][data-lm-empty]::after { content: "＋ モジュールを選ぶ"; color: #3f51d8; font: 600 calc(12px / var(--lm-zoom, 1))/1.4 system-ui, sans-serif; text-align: center; }
 [data-lm-layout="free"] { outline: calc(1px / var(--lm-zoom, 1)) dashed rgba(82, 104, 255, .45); outline-offset: -1px; }
 [data-lm-node] a, [data-lm-node] button, [data-lm-node] summary, [data-lm-node] label { cursor: default; }
 [data-lm-node] input, [data-lm-node] textarea { pointer-events: none; }
@@ -221,6 +223,8 @@ function computeDrop(
   y: number,
   payload: DragPayload,
   zoom: number,
+  /** Drawing tools draw over empty regions instead of filling them. */
+  ignoreSlots = false,
 ): { target: DropTarget; line: Rect | null; into: Rect | null } {
   const movingId = payload.kind === "move" ? payload.id : null;
   const movingElement = movingId ? nodeElement(doc, movingId) : null;
@@ -272,6 +276,11 @@ function computeDrop(
   if (location.node.kind !== "frame") return besideInParent() ?? appendToRoot();
 
   const frame = location.node;
+  if (frame.slot) {
+    const movingSlot = movingId ? findNode(root, movingId)?.node : null;
+    if (!ignoreSlots && !(movingSlot?.kind === "frame" && movingSlot.slot)) return { target: { parentId: frame.id, index: 0, size }, line: null, into: rectOf(element) };
+    return besideInParent() ?? appendToRoot();
+  }
   const nearEdge =
     location.parent &&
     !isFree(location.parent) &&
@@ -362,7 +371,7 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
   latest.current = props;
 
   const rendered = useMemo(() => {
-    const tree = buildHtflTree(project, { screenIds: [screen.id], annotate: true, resolveAsset: assetResolver(project) });
+    const tree = buildHtflTree(project, { screenIds: [screen.id], annotate: true, singlePage: true, resolveAsset: assetResolver(project) });
     const code = renderWeb(project, tree, { scripts: false, inline: true });
     return { body: code.body, css: code.css };
   }, [project, screen.id]);
@@ -493,6 +502,8 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
     element.style.bottom = "auto";
     element.style.width = `${box.w}px`;
     element.style.height = `${box.h}px`;
+    element.style.maxWidth = "none";
+    element.style.aspectRatio = "auto";
     const transforms = [];
     if (box.rotation) transforms.push(`rotate(${box.rotation}deg)`);
     if (flipX || flipY) transforms.push(`scale(${flipX ? -1 : 1}, ${flipY ? -1 : 1})`);
@@ -555,6 +566,8 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
       element.addEventListener("keydown", (event) => {
         if (event.key === "Escape" || (event.key === "Enter" && (event.ctrlKey || event.metaKey))) {
           event.preventDefault();
+          // Escape ends the typing only; it must not also move the selection to the parent.
+          event.stopPropagation();
           element.blur();
         }
       });
@@ -611,7 +624,7 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
 
         if (activeTool !== "select") {
           event.preventDefault();
-          const { target: dropTarget } = computeDrop(doc, root, event.clientX, event.clientY, { kind: "shape", shape: "rect" }, z);
+          const { target: dropTarget } = computeDrop(doc, root, event.clientX, event.clientY, { kind: "shape", shape: "rect" }, z, true);
           const frameEl = nodeElement(doc, dropTarget.parentId);
           if (!frameEl) return;
           const frame = frameGeometry(frameEl);
@@ -707,7 +720,7 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
       if (!interaction) {
         // Hover: the element under the pointer, or (with a drawing tool) the frame that will receive the shape.
         if (activeTool !== "select") {
-          const { into } = computeDrop(doc, latest.current.screen.root, event.clientX, event.clientY, { kind: "shape", shape: "rect" }, z);
+          const { into } = computeDrop(doc, latest.current.screen.root, event.clientX, event.clientY, { kind: "shape", shape: "rect" }, z, true);
           indicator(into, null);
           return;
         }
@@ -785,7 +798,8 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
         // Images keep their proportions on corner handles unless Shift is held; everything else only with Shift.
         const isImage = node?.kind === "shape" && node.shape === "image";
         const corner = interaction.handle.length === 2;
-        const keepRatio = isImage && corner ? !event.shiftKey : event.shiftKey;
+        const scalesContent = node?.kind === "module" && !!node.box?.scaleWithSize;
+        const keepRatio = (isImage || scalesContent) && corner ? !event.shiftKey : event.shiftKey;
         next = resizeBox(interaction.start, interaction.handle, dx, dy, { keepRatio, fromCenter: event.altKey });
         if (!snapOff && interaction.start.rotation === 0 && !event.altKey && !keepRatio) {
           const [hx, hy] = HANDLE_DIRECTIONS[interaction.handle];
@@ -813,6 +827,13 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
       }
       interaction.last = next;
       applyBox(interaction.element, next, node);
+      if (interaction.kind === "resize" && node?.kind === "module" && node.box?.scaleWithSize) {
+        const inner = interaction.element.firstElementChild as HTMLElement | null;
+        const { start } = interaction;
+        const horizontal = HANDLE_DIRECTIONS[interaction.handle][0] !== 0;
+        const ratio = horizontal ? next.w / Math.max(1, start.w) : next.h / Math.max(1, start.h);
+        if (inner) inner.style.setProperty("zoom", String(node.box.scale * ratio));
+      }
       showGuides(interaction.frame, guideX, guideY);
       overlays();
     });
@@ -888,7 +909,7 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
       commit({
         id: interaction.id,
         place: placement,
-        width: { mode: "fixed", value: Math.round(interaction.last.w * 100) / 100 },
+        ...(HANDLE_DIRECTIONS[interaction.handle][0] !== 0 || node?.kind !== "module" ? { width: { mode: "fixed", value: Math.round(interaction.last.w * 100) / 100 } as AxisSize } : {}),
         ...(interaction.changedHeight && !isLine ? { height: { mode: "fixed", value: Math.round(interaction.last.h * 100) / 100 } as AxisSize } : {}),
       });
     };
