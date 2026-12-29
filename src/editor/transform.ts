@@ -158,6 +158,14 @@ export function snapBounds(bounds: { left: number; top: number; right: number; b
   return { dx: x?.offset ?? 0, dy: y?.offset ?? 0, guideX: x?.line ?? null, guideY: y?.line ?? null };
 }
 
+/** Snap a single point (the corner of a box being drawn). */
+export function snapPoint(point: Point, targets: SnapTargets | null, threshold: number): { point: Point; guideX: number | null; guideY: number | null } {
+  if (!targets) return { point, guideX: null, guideY: null };
+  const x = nearest([point.x], targets.x, threshold);
+  const y = nearest([point.y], targets.y, threshold);
+  return { point: { x: x?.line ?? point.x, y: y?.line ?? point.y }, guideX: x?.line ?? null, guideY: y?.line ?? null };
+}
+
 export function snapTargets(frame: { w: number; h: number }, others: Array<{ left: number; top: number; right: number; bottom: number }>): SnapTargets {
   const xs = [0, frame.w / 2, frame.w];
   const ys = [0, frame.h / 2, frame.h];

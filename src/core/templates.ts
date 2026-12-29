@@ -27,6 +27,8 @@ export type LayoutTemplate = {
   margin: number;
   gap: number;
   cells: Cell[];
+  /** A layout the user made: exact regions on a w × h area, used instead of the grid. */
+  drawn?: { w: number; h: number; regions: Region[] };
 };
 
 export const layoutTemplates: LayoutTemplate[] = [
@@ -100,6 +102,21 @@ const SQUARE: MaskKind[] = ["ellipse"];
 
 /** The regions of a template on a w × h area, in px. */
 export function templateRegions(template: LayoutTemplate, w: number, h: number): Region[] {
+  if (template.drawn) {
+    const sx = w / template.drawn.w;
+    const sy = h / template.drawn.h;
+    return template.drawn.regions.map((region) => {
+      let [x, y, rw, rh] = [region.x * sx, region.y * sy, region.w * sx, region.h * sy];
+      // What was round stays round on a page of other proportions.
+      if (SQUARE.includes(region.slot.shape) && Math.abs(region.w - region.h) < 1) {
+        const side = Math.min(rw, rh);
+        x += (rw - side) / 2;
+        y += (rh - side) / 2;
+        rw = rh = side;
+      }
+      return { ...region, slot: { ...region.slot }, x: Math.round(x), y: Math.round(y), w: Math.max(1, Math.round(rw)), h: Math.max(1, Math.round(rh)) };
+    });
+  }
   const short = Math.min(w, h);
   const margin = Math.round(short * template.margin);
   const gap = Math.round(short * template.gap);
@@ -148,6 +165,10 @@ export function createSlot(region: Region, frame: { w: number; h: number }, cons
 
 export function templateSlots(template: LayoutTemplate, w: number, h: number): FrameNode[] {
   return templateRegions(template, w, h).map((region) => createSlot(region, { w, h }));
+}
+
+export function regionCount(template: LayoutTemplate): number {
+  return template.drawn?.regions.length ?? template.cells.length;
 }
 
 /** A free frame of the given size divided by a template. */

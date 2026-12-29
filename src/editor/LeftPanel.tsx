@@ -23,6 +23,7 @@ import {
   Image as ImageIcon,
   LayoutGrid,
   LayoutTemplate,
+  SquareDashedMousePointer,
   Menu,
   Minus,
   MousePointerClick,
@@ -105,6 +106,7 @@ type LibraryProps = {
   project: Project;
   drag: MutableRefObject<DragPayload | null>;
   onOpenTemplates: () => void;
+  onDrawRegions: () => void;
   onAddModule: (name: string) => void;
   onAddFrame: (preset: FramePreset) => void;
   onAddShape: (kind: ShapeKind) => void;
@@ -118,7 +120,7 @@ function startDrag(event: React.DragEvent, drag: MutableRefObject<DragPayload | 
   event.dataTransfer.effectAllowed = "copyMove";
 }
 
-export function Library({ project, drag, onOpenTemplates, onAddModule, onAddFrame, onAddShape, onImport, onRemoveImported }: LibraryProps) {
+export function Library({ project, drag, onOpenTemplates, onDrawRegions, onAddModule, onAddFrame, onAddShape, onImport, onRemoveImported }: LibraryProps) {
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
   const matches = (text: string) => !q || text.toLowerCase().includes(q);
@@ -133,13 +135,22 @@ export function Library({ project, drag, onOpenTemplates, onAddModule, onAddFram
       </label>
 
       {!q && (
-        <button className="template-entry" onClick={onOpenTemplates}>
-          <LayoutTemplate size={18} strokeWidth={1.6} />
-          <span>
-            <strong>レイアウトを選ぶ</strong>
-            <small>区画に分けて、合うモジュールを入れる</small>
-          </span>
-        </button>
+        <>
+          <button className="template-entry" onClick={onDrawRegions}>
+            <SquareDashedMousePointer size={18} strokeWidth={1.6} />
+            <span>
+              <strong>自分で区切る</strong>
+              <small>区画を描いて、合うモジュールを入れる</small>
+            </span>
+          </button>
+          <button className="template-entry light" onClick={onOpenTemplates}>
+            <LayoutTemplate size={18} strokeWidth={1.6} />
+            <span>
+              <strong>レイアウトから選ぶ</strong>
+              <small>ひな形・自分で保存したもの</small>
+            </span>
+          </button>
+        </>
       )}
 
       <h3 className="library-heading">

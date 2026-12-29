@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Dialogs for starting a project, choosing a layout template and e-book settings.
 
-import { BookOpen, LayoutTemplate, MonitorSmartphone, Move } from "lucide-react";
+import { BookOpen, LayoutTemplate, MonitorSmartphone, Move, Save, SquareDashedMousePointer, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { pageSizes } from "../core/book";
 import { masks } from "../core/masks";
-import { templateRegions, templatesFor, type LayoutTemplate as Template } from "../core/templates";
+import { regionCount, templateRegions, templatesFor, type LayoutTemplate as Template } from "../core/templates";
 import type { BookSettings, MaskKind, Project } from "../core/types";
 import { Modal } from "./Dialogs";
 import { Field, NumberInput, Segmented, Select, TextInput, Toggle } from "./fields";
@@ -62,14 +62,66 @@ type TemplateDialogProps = {
   /** E-book pages and empty frames have a fixed size already. */
   fixedSize: boolean;
   note: string;
+  /** Layouts the user saved. */
+  own: Template[];
+  /** How many regions the current division has (0: nothing to save). */
+  savable: number;
+  onDraw: () => void;
+  onSave: (label: string) => void;
+  onRemove: (id: string) => void;
   onPick: (template: Template, height: number) => void;
   onClose: () => void;
 };
 
-export function TemplateDialog({ width, height, fixedSize, note, onPick, onClose }: TemplateDialogProps) {
+export function TemplateDialog({ width, height, fixedSize, note, own, savable, onDraw, onSave, onRemove, onPick, onClose }: TemplateDialogProps) {
+  const [label, setLabel] = useState("");
   const [h, setH] = useState(height);
   return (
-    <Modal title="レイアウトを選ぶ" subtitle={note} icon={<LayoutTemplate size={18} />} onClose={onClose} wide>
+    <Modal title="レイアウトを決める" subtitle="自分で区切るか、ひな形から選びます" icon={<LayoutTemplate size={18} />} onClose={onClose} wide>
+      <button className="draw-entry" onClick={onDraw}>
+        <SquareDashedMousePointer size={22} strokeWidth={1.6} />
+        <span>
+          <strong>自分で区切る</strong>
+          <small>マウスでドラッグして、好きな位置と大きさの区画を描きます。あとから合うモジュールを入れられます。</small>
+        </span>
+      </button>
+      <h3 className="template-heading">自分のレイアウト</h3>
+      {own.length > 0 && (
+        <div className="template-grid">
+          {own.map((template) => (
+            <div key={template.id} className="own-layout">
+              <button onClick={() => onPick(template, h)}>
+                <TemplatePicture template={template} w={width} h={h} />
+                <strong>{template.label}</strong>
+                <small>{regionCount(template)} 区画</small>
+              </button>
+              <button className="own-remove" onClick={() => onRemove(template.id)} title={`「${template.label}」を一覧から消す`} aria-label={`「${template.label}」を一覧から消す`}>
+                <Trash2 size={13} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+      {savable > 0 ? (
+        <form
+          className="save-layout"
+          onSubmit={(event) => {
+            event.preventDefault();
+            onSave(label);
+            setLabel("");
+          }}
+        >
+          <TextInput value={label} placeholder="名前（例: 商品紹介）" onChange={setLabel} />
+          <button className="ghost-button" type="submit">
+            <Save size={14} />
+            今の区切り（{savable} 区画）を保存
+          </button>
+        </form>
+      ) : (
+        own.length === 0 && <p className="field-help">自分で区切ったあとにここを開くと、名前を付けて保存し、ほかのページでも使えます。</p>
+      )}
+      <h3 className="template-heading">ひな形</h3>
+      <p className="field-help">{note}</p>
       <div className="template-size">
         <span>大きさ</span>
         <strong>{Math.round(width)}</strong> ×{" "}
@@ -80,7 +132,7 @@ export function TemplateDialog({ width, height, fixedSize, note, onPick, onClose
           <button key={template.id} onClick={() => onPick(template, h)}>
             <TemplatePicture template={template} w={width} h={h} />
             <strong>{template.label}</strong>
-            <small>{template.cells.length} 区画</small>
+            <small>{regionCount(template)} 区画</small>
           </button>
         ))}
       </div>

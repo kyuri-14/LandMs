@@ -193,7 +193,7 @@ html[data-platform="macos"] .topbar { padding-left: 82px; }
 .field { display: grid; grid-template-columns: 76px minmax(0, 1fr); align-items: center; gap: 8px; }
 .field > label { color: var(--muted); font-size: 11px; }
 .field-control { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.field input:not([type=color]), .field textarea, .field select, .attribute-field input, .image-field input { width: 100%; height: 30px; padding: 0 8px; border: 1px solid #dcdfdb; border-radius: 5px; outline: 0; background: #fff; font-size: 12px; }
+.field input:not([type=color]), .save-layout input, .template-size input, .field textarea, .field select, .attribute-field input, .image-field input { width: 100%; height: 30px; padding: 0 8px; border: 1px solid #dcdfdb; border-radius: 5px; outline: 0; background: #fff; font-size: 12px; }
 .field textarea { height: auto; padding: 7px 8px; line-height: 1.45; resize: vertical; }
 .field input:focus, .field textarea:focus, .field select:focus, .attribute-field input:focus, .element-fields textarea:focus, .element-fields input:focus { border-color: #8b948d; }
 .field-help { margin: 0; color: var(--faint); font-size: 10.5px; line-height: 1.5; }
@@ -442,3 +442,23 @@ html[data-platform="macos"] .topbar { padding-left: 82px; }
 .page-nav .page-export:hover:not(:disabled) { background: var(--ink-2); }
 
 .toast > span { white-space: pre-line; }
+
+.template-entry.light { margin-top: 6px; border-color: var(--line); background: #fff; color: var(--ink); }
+.template-entry.light:hover { border-color: var(--faint); background: #fff; }
+.template-entry.light svg, .template-entry.light small { color: var(--muted); }
+.draw-entry { display: flex; align-items: center; gap: 14px; width: 100%; padding: 15px 16px; border: 1px solid var(--blue); border-radius: 8px; background: #f3f5ff; text-align: left; }
+.draw-entry:hover { background: #e9edff; }
+.draw-entry svg { flex: 0 0 auto; color: var(--blue); }
+.draw-entry strong { display: block; font-size: 13.5px; }
+.draw-entry small { color: var(--muted); font-size: 12px; }
+.template-heading { margin: 20px 0 8px; font-size: 12.5px; }
+.template-heading + .field-help { margin-bottom: 8px; }
+.own-layout { position: relative; display: flex; }
+.own-layout > button:first-child { display: flex; flex: 1; flex-direction: column; align-items: center; gap: 3px; padding: 14px 8px 11px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.own-layout > button:first-child:hover, .own-layout > button:first-child:focus-visible { border-color: var(--blue); }
+.own-remove { position: absolute; top: 6px; right: 6px; display: grid; place-items: center; width: 26px; height: 26px; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--muted); }
+.own-remove:hover { color: #b3402f; }
+.save-layout { display: flex; gap: 8px; margin-top: 10px; }
+.save-layout input { flex: 1; min-width: 0; height: 34px; }
+.save-layout button { flex: 0 0 auto; }
+.draw-bar { position: absolute; bottom: 14px; left: 50%; z-index: 7; display: flex; align-items: center; gap: 10px; transform: translateX(-50%); padding: 7px 8px 7px 14px; border: 1px solid #d5d9d5; border-radius: 9px; background: rgba(251, 252, 250, .98); box-shadow: 0 4px 14px rgba(30, 38, 32, .12); font-size: 12px; white-space: nowrap; }

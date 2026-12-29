@@ -29,6 +29,7 @@ import {
   Shapes,
   Slash,
   Square,
+  SquareDashedMousePointer,
   TriangleAlert,
   Type,
   Undo2,
@@ -48,6 +49,7 @@ import { createBlankProject, createFrame, createFreeSiteProject, createModuleIns
 import { parseProject, serializeProject } from "./core/projectFile";
 import { describeCondition, validateScreens } from "./core/screens";
 import { createShape } from "./core/shapes";
+import { drawnSlot, layoutFromFrame, nextSlotName, parseLayouts, setFreeHeight, splitSlot } from "./core/regions";
 import { createTemplateFrame, isEmptyFreeFrame, slotStarterModule, templateSlots, type LayoutTemplate as Template } from "./core/templates";
 import { cloneWithNewIds, countEmptySlots, findNode, insertNode, mapNode, mapSnapshot, moveNode, newId, removeNode, updateRoot } from "./core/tree";
 import type { FolingModuleDef, FrameNode, LayoutMode, LayoutNode, ModuleNode, Project, Screen, ShapeKind } from "./core/types";
@@ -82,6 +84,7 @@ import {
   type AvailableUpdate,
 } from "./platform";
 
+const LAYOUTS_KEY = "landms:layouts";
 const AUTOSAVE_KEY = "landms:autosave";
 const AUTO_UPDATE_KEY = "landms:auto-update";
 const UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -110,6 +113,7 @@ type Toast = { id: number; message: string; tone: "info" | "error"; action?: { l
 
 const tools: Array<{ tool: Tool; label: string; key: string; icon: typeof Square }> = [
   { tool: "select", label: "選択・移動", key: "V", icon: MousePointer2 },
+  { tool: "slot", label: "区画を描く", key: "S", icon: SquareDashedMousePointer },
   { tool: "frame", label: "自由配置フレーム", key: "F", icon: Frame },
   { tool: "rect", label: "長方形", key: "R", icon: Square },
   { tool: "ellipse", label: "楕円", key: "O", icon: Circle },
@@ -118,7 +122,7 @@ const tools: Array<{ tool: Tool; label: string; key: string; icon: typeof Square
   { tool: "image", label: "画像", key: "I", icon: ImagePlus },
 ];
 
-const toolKeys: Record<string, Tool> = { v: "select", f: "frame", r: "rect", m: "rect", o: "ellipse", l: "line", t: "text", i: "image" };
+const toolKeys: Record<string, Tool> = { v: "select", s: "slot", f: "frame", r: "rect", m: "rect", o: "ellipse", l: "line", t: "text", i: "image" };
 
 /** Natural size of an image (data URL), scaled down to at most `max` px wide. */
 function imageSize(src: string, max: number): Promise<{ w: number; h: number }> {
@@ -142,6 +146,14 @@ export default function App() {
   const canvasRef = useRef<CanvasHandle>(null);
   const [tool, setTool] = useState<Tool>("select");
   const [editRequest, setEditRequest] = useState<{ id: string; path: number[] | null } | null>(null);
+  const [ownLayouts, setOwnLayouts] = useState<Template[]>(() => {
+    try {
+      return parseLayouts(window.localStorage.getItem(LAYOUTS_KEY));
+    } catch {
+      return [];
+    }
+  });
+  const [revealId, setRevealId] = useState<string | null>(null);
   const hintedFlexDraw = useRef(false);
   const clipboard = useRef<{ node: LayoutNode; defs: FolingModuleDef[] } | null>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
@@ -292,6 +304,7 @@ export default function App() {
       if (!node) return;
       const slot = node.kind === "frame" && node.slot ? node : emptySlot(node, createFrame("column"));
       const filled = fillSlot(slot, createModuleInstance(def), scale);
+      setTool("select");
       commit((current) => updateRoot(withModule(current, def), screen.id, (root) => mapNode(root, nodeId, () => filled)), { select: { id: filled.id, path: null } });
     },
     [commit, screen.id, screen.root],
@@ -370,10 +383,86 @@ export default function App() {
         width: { mode: "fixed", value: w },
         place: { x: 0, y: bottom, w, h: height, rotation: 0, flipX: false, flipY: false, horizontal: "scale", vertical: "top", pw: w, ph: rootHeight },
       };
-      commit((current) => updateRoot(current, screen.id, (root) => ({ ...root, height: { mode: "fixed", value: rootHeight }, children: [...root.children, placed] })), { select: { id: placed.id, path: null } });
+      commit((current) => updateRoot(current, screen.id, (root) => {
+        const taller = setFreeHeight(root, rootHeight);
+        return { ...taller, children: [...taller.children, placed] };
+      }), { select: { id: placed.id, path: null } });
+      setRevealId(placed.id);
       return;
     }
-    if (target.kind === "insert") insertAt(target.target, frame);
+    if (target.kind === "insert") setRevealId(insertAt(target.target, frame).id);
+  };
+
+  /** The free frame the user is working in: the selected one, the one around the selection, or the page. */
+  const currentFreeFrame = useMemo((): FrameNode | null => {
+    let location = selection.id ? findNode(screen.root, selection.id) : null;
+    while (location) {
+      if (location.node.kind === "frame" && isFree(location.node)) return location.node;
+      location = location.parent ? findNode(screen.root, location.parent.id) : null;
+    }
+    return isFree(screen.root) ? screen.root : null;
+  }, [screen.root, selection.id]);
+
+  // New sections can land far below the visible part of the page: bring them into view once drawn.
+  useEffect(() => {
+    if (!revealId) return;
+    // The page has to grow first, or there is nothing to scroll to.
+    const timer = window.setTimeout(() => {
+      canvasRef.current?.reveal(revealId);
+      setRevealId(null);
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [revealId]);
+
+  /** Draw regions by hand. A page that lines its sections up first gets an empty section to draw in. */
+  const drawRegions = () => {
+    setTemplateOpen(false);
+    setMode("design");
+    if (!currentFreeFrame && templateTarget.kind === "insert") {
+      const area = insertAt(templateTarget.target, createFrame("free", { name: "自分のレイアウト", height: { mode: "fixed", value: templateTarget.h } }));
+      setRevealId(area.id);
+      showToast("区画を描くための空の枠を追加しました。この中にドラッグして描いてください。");
+    }
+    setTool("slot");
+  };
+
+  const splitRegion = (slotId: string, direction: "columns" | "rows", count: number, gap: number) => {
+    const location = findNode(screen.root, slotId);
+    if (location?.node.kind !== "frame" || !location.parent) return;
+    const parts = splitSlot(location.node, direction, count, gap);
+    updateNode(location.parent.id, (node) => ({ ...(node as FrameNode), children: (node as FrameNode).children.flatMap((child) => (child.id === slotId ? parts : [child])) }));
+  };
+
+  const storeLayouts = (layouts: Template[]): boolean => {
+    try {
+      window.localStorage.setItem(LAYOUTS_KEY, JSON.stringify(layouts));
+    } catch {
+      showError("レイアウトを保存できませんでした。保存できる容量が足りない可能性があります。");
+      return false;
+    }
+    setOwnLayouts(layouts);
+    return true;
+  };
+
+  const currentLayout = (label: string): Template | null => {
+    const frame = currentFreeFrame;
+    if (!frame) return null;
+    const isRoot = frame.id === screen.root.id;
+    const measured = frameSizeOf(frame.id);
+    const w = isRoot ? screen.canvasWidth : measured?.w ?? frame.place?.w ?? screen.canvasWidth;
+    const h = frame.height.mode === "fixed" ? frame.height.value : measured?.h ?? screen.canvasHeight;
+    return layoutFromFrame(frame, label, w, h);
+  };
+
+  const saveLayout = (label: string) => {
+    const layout = currentLayout(label);
+    if (layout && storeLayouts([layout, ...ownLayouts])) showToast(`「${layout.label}」を自分のレイアウトに保存しました。`);
+  };
+
+  const removeLayout = (id: string) => {
+    const before = ownLayouts;
+    const removed = before.find((item) => item.id === id);
+    if (removed && storeLayouts(before.filter((item) => item.id !== id))) showToast(`「${removed.label}」を一覧から消しました。`, "info", { label: "元に戻す", run: () => void storeLayouts(before) });
   };
 
   const addFrame = useCallback((preset: FramePreset, target = defaultTarget()) => insertAt(target, createFrame(preset)), [defaultTarget, insertAt]);
@@ -469,10 +558,28 @@ export default function App() {
 
   const handleCreate = useCallback(
     async ({ tool: drawTool, target, box }: CreateRequest) => {
-      setTool("select");
       const parent = findNode(screen.root, target.parentId)?.node;
+      // The region tool stays on, so several regions can be drawn in a row.
+      if (drawTool !== "slot") setTool("select");
       if (!parent || parent.kind !== "frame") return;
       const free = isFree(parent);
+      if (drawTool === "slot") {
+        if (!box) {
+          // A plain click picks the region under the pointer.
+          const at = target.point;
+          const hit = at && [...parent.children].reverse().find(({ place }) => place && at.x >= place.x && at.x <= place.x + place.w && at.y >= place.y && at.y <= place.y + place.h);
+          if (hit) {
+            select(hit.id);
+            setTool("select");
+          }
+          return;
+        }
+        if (box.w < 8 || box.h < 8) return;
+        if (!free) return showToast("ここは中身を順に並べる枠なので、区画を自由に描けません。左の「自分で区切る」を押すと、描ける枠を追加します。");
+        const slot = drawnSlot(nextSlotName(parent), box, target.frame ?? { w: screen.canvasWidth, h: parent.height.value });
+        commit((current) => updateRoot(current, screen.id, (root) => insertNode(root, parent.id, parent.children.length, slot)), { select: { id: slot.id, path: null } });
+        return;
+      }
       if (!free && !hintedFlexDraw.current) {
         hintedFlexDraw.current = true;
         showToast("整列（flex）フレームなので、並びの中に追加しました。描いた位置に置くには「自由配置」フレームの中に描いてください（フレームの設定で切り替えられます）。");
@@ -507,7 +614,7 @@ export default function App() {
       }
       insertAt(target, createShape(drawTool, box ? size(box.w, box.h) : {}), undefined, fit);
     },
-    [imageShape, insertAt, screen.root, showToast],
+    [commit, imageShape, insertAt, screen.canvasWidth, screen.id, screen.root, select, showToast],
   );
 
   const handleTransform = useCallback(
@@ -1134,6 +1241,7 @@ export default function App() {
             ) : panel !== "layers" ? (
               <Library
                 onOpenTemplates={() => setTemplateOpen(true)}
+                onDrawRegions={drawRegions}
                 project={project}
                 drag={drag}
                 onAddModule={(name) => addModule(name)}
@@ -1242,7 +1350,7 @@ export default function App() {
               />
             </div>
             <div className="tool-palette" role="toolbar" aria-label="ツール">
-              <button onClick={() => setTemplateOpen(true)} title="レイアウトを選ぶ（区画に分ける）">
+              <button onClick={() => setTemplateOpen(true)} title="レイアウトを決める（自分で区切る・ひな形）">
                 <LayoutTemplate size={17} strokeWidth={1.8} />
               </button>
               {tools.map((entry) => {
@@ -1255,6 +1363,19 @@ export default function App() {
                 );
               })}
             </div>
+            {tool === "slot" && (
+              <div className="draw-bar" role="status">
+                <span>ドラッグして区画を描きます（続けて描けます）</span>
+                {isFree(screen.root) && !isBook && (
+                  <button className="ghost-button small" onClick={() => updateNode(screen.root.id, (node) => setFreeHeight(node as FrameNode, ((node as FrameNode).height.value || screen.canvasHeight) + 400))}>
+                    ページを下に伸ばす
+                  </button>
+                )}
+                <button className="primary-button small" onClick={() => setTool("select")}>
+                  描き終える
+                </button>
+              </div>
+            )}
             <div className="zoom-control">
               <button onClick={() => changeZoom(-0.1)} title="縮小（Ctrl+-）">
                 <ZoomOut size={14} />
@@ -1296,6 +1417,7 @@ export default function App() {
             onPlaceModule={placeModule}
             onClearToSlot={clearToSlot}
             onOpenTemplates={() => setTemplateOpen(true)}
+            onSplitSlot={splitRegion}
             onPlaceImage={() => void addShape("image")}
             onImportModules={() => setFolingOpen(true)}
             onExportStarter={(name, w, h) => void exportStarter(name, w, h)}
@@ -1341,6 +1463,11 @@ export default function App() {
                 ? "次に新しいページを追加して、区画に分けます。"
                 : "区画に分けた段を追加します。区画をクリックすると、合うモジュールを選べます。"
           }
+          own={ownLayouts}
+          savable={currentLayout("")?.drawn?.regions.length ?? 0}
+          onDraw={drawRegions}
+          onSave={saveLayout}
+          onRemove={removeLayout}
           onPick={applyTemplate}
           onClose={() => setTemplateOpen(false)}
         />

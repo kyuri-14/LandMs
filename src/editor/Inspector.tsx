@@ -48,6 +48,7 @@ import { moduleDefinition, type HtflTree } from "../core/htfl";
 import { DEFAULT_PLACEMENT, isFree, isRowDirection } from "../core/layout";
 import { DEFAULT_BOX, hasPageOverlay, isMediaModule } from "../core/masks";
 import { frameTags } from "../core/project";
+import { canSplit, maxSplitGap, setFreeHeight } from "../core/regions";
 import { shapeLabels } from "../core/shapes";
 import { deepClone, duplicateSnapshotChild, findNode, mapSnapshot, moveSnapshotChild, removeSnapshotChild, snapshotAt } from "../core/tree";
 import type {
@@ -104,6 +105,8 @@ type Props = {
   /** Take the module out and leave the empty region. */
   onClearToSlot: (nodeId: string) => void;
   onOpenTemplates: () => void;
+  /** Divide a region into equal parts. */
+  onSplitSlot: (slotId: string, direction: "columns" | "rows", count: number, gap: number) => void;
   onPlaceImage: () => void;
   onImportModules: () => void;
   onExportStarter: (name: string, w: number, h: number) => void;
@@ -375,10 +378,11 @@ function SlotInspector({ frame, parent, props }: { frame: FrameNode; parent: Fra
             画像を入れる
           </button>
           <button className="ghost-button small" onClick={props.onOpenTemplates}>
-            さらに分ける
+            レイアウトで分ける
           </button>
         </div>
       </Section>
+      {parent && isFree(parent) && canSplit(frame) && <SplitSection frame={frame} onSplit={props.onSplitSlot} />}
       <Section title="形">
         <MaskPicker value={slot.shape} onChange={(shape) => set({ slot: { shape, radius: shape === "rounded" && !slot.radius ? 24 : slot.radius } })} />
         {slot.shape === "rounded" && (
@@ -389,6 +393,36 @@ function SlotInspector({ frame, parent, props }: { frame: FrameNode; parent: Fra
       </Section>
       {parent && isFree(parent) && <PlacementSection node={frame} props={props} />}
     </>
+  );
+}
+
+function SplitSection({ frame, onSplit }: { frame: FrameNode; onSplit: Props["onSplitSlot"] }) {
+  const [direction, setDirection] = useState<"columns" | "rows">("columns");
+  const [count, setCount] = useState(2);
+  const [gap, setGap] = useState(24);
+  const length = direction === "columns" ? frame.place!.w : frame.place!.h;
+  return (
+    <Section title="等分する">
+      <Field label="向き">
+        <Segmented<"columns" | "rows">
+          value={direction}
+          onChange={setDirection}
+          options={[
+            { value: "columns", label: "左右に" },
+            { value: "rows", label: "上下に" },
+          ]}
+        />
+      </Field>
+      <Field label="数">
+        <NumberInput value={count} min={2} max={12} suffix="個" onChange={(value) => setCount(Math.round(value))} />
+      </Field>
+      <Field label="すき間">
+        <NumberInput value={gap} max={maxSplitGap(length, count)} onChange={setGap} />
+      </Field>
+      <button className="ghost-button small" onClick={() => onSplit(frame.id, direction, count, gap)}>
+        {count} 個に分ける
+      </button>
+    </Section>
   );
 }
 
@@ -527,13 +561,13 @@ function FrameInspector({ frame, parent, isRoot, props }: { frame: FrameNode; pa
             <button className="ghost-button small" onClick={props.onOpenTemplates}>
               レイアウトで区画に分ける
             </button>
-            <p className="field-help">中の要素はキャンバスでドラッグして自由に動かせます。左のツール（長方形 R・楕円 O・線 L・文字 T・画像 I）で直接描けます。切り替えても見た目の位置は変わりません。</p>
+            <p className="field-help">中の要素はキャンバスでドラッグして自由に動かせます。左のツール（区画 S・長方形 R・楕円 O・線 L・文字 T・画像 I）で直接描けます。切り替えても見た目の位置は変わりません。</p>
             <Field label="はみ出し">
               <Toggle value={!!frame.style.clip} onChange={(clip) => style({ clip })} label={frame.style.clip ? "フレームの外は隠す" : "外にはみ出して表示"} />
             </Field>
             {isRoot && (
               <Field label="高さ" hint="自由配置の画面は高さを決めておきます">
-                <NumberInput value={frame.height.mode === "fixed" ? frame.height.value : props.screen.canvasHeight} min={100} max={20000} onChange={(value) => set({ height: { mode: "fixed", value } }, `height-${frame.id}`)} />
+                <NumberInput value={frame.height.mode === "fixed" ? frame.height.value : props.screen.canvasHeight} min={100} max={20000} onChange={(value) => props.update(frame.id, (node) => setFreeHeight(node as FrameNode, value), `height-${frame.id}`)} />
               </Field>
             )}
           </>
