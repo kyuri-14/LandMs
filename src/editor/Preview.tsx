@@ -16,11 +16,11 @@ import { isDesktop, openInBrowser, publishPreview } from "../platform";
 const icons: Record<ScreenIcon, typeof Monitor> = { desktop: Monitor, tablet: Tablet, mobile: Smartphone, custom: Monitor };
 
 export function Preview({ project, initialWidth, onError }: { project: Project; initialWidth: number; onError: (message: string) => void }) {
-  const [width, setWidth] = useState(initialWidth);
+  const [width, setWidth] = useState(project.book ? Math.max(480, initialWidth + 80) : initialWidth);
   const [url, setUrl] = useState<string | null>(null);
   const areaRef = useRef<HTMLDivElement>(null);
   const html = useMemo(() => buildWeb(project, { inline: true, resolveAsset: assetResolver(project) }).html, [project]);
-  const active = screenForWidth(project.screens, width);
+  const active = project.book ? null : screenForWidth(project.screens, width);
 
   useEffect(() => {
     if (!isDesktop) return;
@@ -53,7 +53,7 @@ export function Preview({ project, initialWidth, onError }: { project: Project; 
   return (
     <section className="preview-pane">
       <div className="preview-toolbar">
-        <div className="segmented-row">
+        {!project.book && <div className="segmented-row">
           {project.screens.map((screen) => {
             const Icon = icons[screen.icon];
             return (
@@ -63,13 +63,13 @@ export function Preview({ project, initialWidth, onError }: { project: Project; 
               </button>
             );
           })}
-        </div>
+        </div>}
         <label className="width-input">
           幅
           <input type="number" min={280} max={2560} value={width} onChange={(event) => setWidth(Math.max(280, Math.min(2560, Number(event.target.value) || 280)))} />
           px
         </label>
-        <span className={`preview-match ${active ? "" : "none"}`}>{active ? `表示中: ${active.name}（${describeCondition(active)}）` : "この幅で表示される画面がありません"}</span>
+        <span className={`preview-match ${active || project.book ? "" : "none"}`}>{project.book ? `全 ${project.screens.length} ページ（縦に並べて表示）` : active ? `表示中: ${active.name}（${describeCondition(active)}）` : "この幅で表示される画面がありません"}</span>
         <button className="ghost-button" onClick={() => void openInBrowser(html).catch((error) => onError(String(error)))}>
           <ExternalLink size={14} />
           ブラウザで開く

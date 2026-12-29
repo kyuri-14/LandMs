@@ -123,6 +123,32 @@ export async function exportTextFile(filename: string, contents: string, extensi
   return filename;
 }
 
+/** Pack an EPUB: the `mimetype` file must come first and stay uncompressed. */
+export async function packEpub(files: OutputFile[]): Promise<Uint8Array> {
+  const zip = new JSZip();
+  for (const file of files) {
+    zip.file(file.path, file.encoding === "base64" ? base64ToBytes(file.content) : file.content, {
+      createFolders: false,
+      compression: file.path === "mimetype" ? "STORE" : "DEFLATE",
+    });
+  }
+  return zip.generateAsync({ type: "uint8array", mimeType: "application/epub+zip" });
+}
+
+export async function exportEpub(filename: string, files: OutputFile[]): Promise<string | null> {
+  const bytes = await packEpub(files);
+  const blob = new Blob([bytes as Uint8Array<ArrayBuffer>], { type: "application/epub+zip" });
+  if (isDesktop) {
+    const { save } = await import("@tauri-apps/plugin-dialog");
+    const path = await save({ title: "電子書籍を書き出し", defaultPath: filename, filters: [{ name: "EPUB", extensions: ["epub"] }] });
+    if (!path) return null;
+    await invoke("write_epub", { path, data: await fileToBase64(blob) });
+    return path;
+  }
+  downloadBlob(blob, filename);
+  return filename;
+}
+
 export async function revealFolder(path: string): Promise<void> {
   if (isDesktop) await invoke("reveal_path", { path });
 }
@@ -194,6 +220,14 @@ export async function appVersion(): Promise<string> {
 }
 
 export type AvailableUpdate = { version: string; notes: string; install: (onProgress: (percent: number | null) => void) => Promise<void> };
+
+/** The updater reports a missing latest.json (no published release yet) and being offline in English; say what it means. */
+export function updateErrorMessage(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error);
+  if (/valid release JSON|404/i.test(text)) return "公開されている更新がまだありません。";
+  if (/error sending request|dns|connect|timed? ?out|network/i.test(text)) return "更新を確認できませんでした。インターネットにつながっているか確かめて、もう一度お試しください。";
+  return `更新情報を取得できませんでした: ${text}`;
+}
 
 export async function checkForUpdate(): Promise<AvailableUpdate | null> {
   if (!isDesktop) return null;

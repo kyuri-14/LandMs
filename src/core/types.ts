@@ -62,7 +62,17 @@ export type AlignItems = "flex-start" | "center" | "flex-end" | "baseline";
 
 export type FrameTag = "div" | "header" | "nav" | "main" | "section" | "article" | "aside" | "footer";
 
+/**
+ * How a frame arranges its children.
+ * - "flex": in a row/column (CSS flexbox, Figma's auto layout)
+ * - "free": anywhere, positioned with the mouse like Illustrator / InDesign
+ *   (CSS `position: absolute` inside a `position: relative` frame)
+ */
+export type LayoutMode = "flex" | "free";
+
 export type FrameLayout = {
+  /** Missing means "flex" (files written before free layout existed). */
+  mode?: LayoutMode;
   direction: FlexDirection;
   justify: Justify;
   align: AlignItems;
@@ -80,7 +90,85 @@ export type FrameStyle = {
   borderColor: string;
   /** Stick to the top of the viewport while scrolling (typical for headers). */
   sticky: boolean;
+  /** Hide anything that sticks out of the frame (`overflow: hidden`). */
+  clip?: boolean;
 };
+
+// ---------- Free placement ----------
+
+/** What a child keeps fixed when its free frame gets wider (Figma's constraints). */
+export type HConstraint = "left" | "right" | "center" | "stretch" | "scale";
+/** What a child keeps fixed when its free frame gets taller. */
+export type VConstraint = "top" | "bottom" | "center" | "stretch" | "scale";
+
+/**
+ * Position of a child inside a free frame. x/y/w/h describe the layout box
+ * before rotation, in px from the frame's top-left, as it was at the last
+ * edit, when the frame measured pw × ph. The CSS is derived from these
+ * numbers and the constraints, so it stays correct at other frame sizes.
+ */
+export type Placement = {
+  x: number;
+  y: number;
+  /** 0 = not measured yet (e.g. text that sizes itself); the editor fills it in. */
+  w: number;
+  h: number;
+  /** Degrees, clockwise. */
+  rotation: number;
+  flipX: boolean;
+  flipY: boolean;
+  horizontal: HConstraint;
+  vertical: VConstraint;
+  pw: number;
+  ph: number;
+  /** With horizontal "scale": never stretch out of shape (circles stay round). */
+  keepRatio?: boolean;
+};
+
+// ---------- Outline shapes ----------
+
+/** Outline a module box, slot or shape is cut to. */
+export type MaskKind =
+  | "none"
+  | "rounded"
+  | "pill"
+  | "ellipse"
+  | "arch"
+  | "leaf"
+  | "blob"
+  | "diamond"
+  | "triangle"
+  | "hexagon"
+  | "parallelogram"
+  | "trapezoid"
+  | "arrow"
+  | "star";
+
+/**
+ * The box a module is poured into. With a box, the module becomes two
+ * elements: an outer one with the size, position and outline, and the
+ * untouched Foling module inside it. Without one, the module is the element.
+ */
+export type ModuleBox = {
+  shape: MaskKind;
+  /** Corner radius in px for "rounded". */
+  radius: number;
+  /** Keep the content inside the outline (text) instead of letting it be cut off (photos). */
+  inset: boolean;
+  /** Extra space inside the box (px). */
+  padding: number;
+  background: string;
+  color: string;
+  /** Vertical position of the content; "fill" stretches the module to the box. */
+  align: "fill" | "start" | "center" | "end";
+  /** Size of the content, 1 = 100 %. */
+  scale: number;
+  /** Dragging the handles scales the content too (Illustrator) instead of re-flowing it. */
+  scaleWithSize: boolean;
+};
+
+/** An empty region of a layout template, waiting for a module that fits it. */
+export type SlotSettings = { shape: MaskKind; radius: number };
 
 export type FrameNode = {
   kind: "frame";
@@ -94,6 +182,10 @@ export type FrameNode = {
   height: AxisSize;
   style: FrameStyle;
   hidden: boolean;
+  /** Set when the parent frame is a free frame. */
+  place?: Placement;
+  /** Set while the frame is an empty template region. Putting a module there replaces it. */
+  slot?: SlotSettings;
   children: LayoutNode[];
 };
 
@@ -108,9 +200,73 @@ export type ModuleNode = {
   width: AxisSize;
   height: AxisSize;
   hidden: boolean;
+  /** Set when the parent frame is a free frame. */
+  place?: Placement;
+  /** Missing means the module is drawn as is, without an outline of its own. */
+  box?: ModuleBox;
 };
 
-export type LayoutNode = FrameNode | ModuleNode;
+// ---------- Shapes ----------
+
+/** Basic drawing objects, like the shape and type tools of Illustrator. */
+export type ShapeKind = "rect" | "ellipse" | "line" | "text" | "image";
+
+export type FontFamily = "inherit" | "sans" | "serif" | "mono" | "rounded";
+
+export type TextSettings = {
+  /** Plain text; line breaks are kept. */
+  content: string;
+  tag: "p" | "h1" | "h2" | "h3" | "span";
+  fontFamily: FontFamily;
+  fontSize: number;
+  fontWeight: number;
+  italic: boolean;
+  underline: boolean;
+  /** Colour, or "inherit" to use the frame's text colour. */
+  color: string;
+  align: "left" | "center" | "right" | "justify";
+  /** Multiple of the font size, e.g. 1.5. */
+  lineHeight: number;
+  /** Tracking in 1/1000 em, as in InDesign / Illustrator. */
+  letterSpacing: number;
+  /** Japanese vertical writing (縦書き). Missing means horizontal. */
+  vertical?: boolean;
+};
+
+export type ImageSettings = {
+  src: string;
+  alt: string;
+  fit: "cover" | "contain" | "fill";
+};
+
+export type ShapeNode = {
+  kind: "shape";
+  id: string;
+  name: string;
+  shape: ShapeKind;
+  width: AxisSize;
+  height: AxisSize;
+  /** Set when the parent frame is a free frame. */
+  place?: Placement;
+  /** Fill colour or "transparent". Text boxes are transparent by default. */
+  fill: string;
+  /** Outline colour (the line colour for lines). */
+  stroke: string;
+  strokeWidth: number;
+  radius: number;
+  /** 0–100 */
+  opacity: number;
+  shadow: "none" | "soft" | "hard";
+  /** Outline for rectangles and images. Missing means none. */
+  mask?: MaskKind;
+  text: TextSettings;
+  image: ImageSettings;
+  /** Makes the whole shape a link when set. */
+  href: string;
+  hidden: boolean;
+};
+
+export type LayoutNode = FrameNode | ModuleNode | ShapeNode;
 
 // ---------- Screens ----------
 
@@ -158,6 +314,20 @@ export type HeadSettings = {
   themeColor: string;
 };
 
+/** Settings of an e-book project. Every screen is one page. */
+export type BookSettings = {
+  /** Stable identifier written to the EPUB (urn:uuid:…). */
+  identifier: string;
+  author: string;
+  publisher: string;
+  /** Page turning direction: "rtl" for vertical Japanese books. */
+  direction: "ltr" | "rtl";
+  /** Show two pages side by side on wide screens. */
+  spread: boolean;
+  /** Asset id of the cover image, or "" for none. */
+  cover: string;
+};
+
 export type Project = {
   format: "landms";
   version: 1;
@@ -170,6 +340,8 @@ export type Project = {
   /** Module definitions this project uses or has imported, keyed by name. */
   modules: Record<string, ModuleEntry>;
   assets: Record<string, Asset>;
+  /** Present for e-books: screens are pages instead of responsive variants. */
+  book?: BookSettings;
 };
 
 // ---------- Output ----------

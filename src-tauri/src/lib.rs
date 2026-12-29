@@ -102,6 +102,17 @@ fn write_text_file(path: String, contents: String) -> Result<(), String> {
     fs::write(path, contents).map_err(|error| error.to_string())
 }
 
+/// An EPUB is a zip archive, so it arrives base64-encoded.
+#[tauri::command]
+fn write_epub(path: String, data: String) -> Result<(), String> {
+    let path = PathBuf::from(path);
+    require_extension(&path, &["epub"], "保存先は .epub ファイルにしてください")?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data.as_bytes())
+        .map_err(|error| error.to_string())?;
+    fs::write(path, bytes).map_err(|error| error.to_string())
+}
+
 #[derive(Deserialize)]
 struct ExportFile {
     path: String,
@@ -296,6 +307,7 @@ pub fn run() {
             read_project_file,
             write_project_file,
             write_text_file,
+            write_epub,
             export_files,
             read_foling_modules,
             set_preview,
