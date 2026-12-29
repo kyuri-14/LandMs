@@ -34,6 +34,7 @@ import {
   rotateBox,
   settlePlacement,
   snapBounds,
+  snapPoint,
   snapTargets,
   type Box,
   type Handle,
@@ -41,7 +42,7 @@ import {
   type SnapTargets,
 } from "./transform";
 
-export type Tool = "select" | "frame" | "rect" | "ellipse" | "line" | "text" | "image";
+export type Tool = "select" | "slot" | "frame" | "rect" | "ellipse" | "line" | "text" | "image";
 
 export type DragPayload =
   | { kind: "module"; name: string }
@@ -79,6 +80,8 @@ export type TransformCommit = {
 export type TextEdit = { id: string; path: number[] | null; text: string };
 
 export type CanvasHandle = {
+  /** Scroll an element into view. False while it is not drawn yet. */
+  reveal: (id: string) => boolean;
   /** Sizes of a frame and its children, for switching it to free layout without moving anything. */
   measureFrame: (frameId: string) => { frame: { w: number; h: number }; outer: { w: number; h: number }; children: Record<string, Box> } | null;
 };
@@ -118,7 +121,7 @@ body { -webkit-user-select: none; user-select: none; }
 [data-lm-free] { cursor: move; }
 [data-lm-free] img, [data-lm-free] a { -webkit-user-drag: none; }
 [data-lm-editing] { -webkit-user-select: text !important; user-select: text !important; cursor: text !important; outline: calc(1.5px / var(--lm-zoom, 1)) solid #ff7a59 !important; outline-offset: 2px; }
-html[data-lm-tool="frame"] *, html[data-lm-tool="rect"] *, html[data-lm-tool="ellipse"] *, html[data-lm-tool="line"] *, html[data-lm-tool="image"] * { cursor: crosshair !important; }
+html[data-lm-tool="slot"] *, html[data-lm-tool="frame"] *, html[data-lm-tool="rect"] *, html[data-lm-tool="ellipse"] *, html[data-lm-tool="line"] *, html[data-lm-tool="image"] * { cursor: crosshair !important; }
 html[data-lm-tool="text"] * { cursor: text !important; }
 #__lm_overlay { position: absolute; top: 0; left: 0; width: 0; height: 0; pointer-events: none; z-index: 2147483647; }
 #__lm_overlay div { position: absolute; box-sizing: border-box; }
@@ -354,7 +357,7 @@ type Interaction =
     }
   | { kind: "rotate"; id: string; element: HTMLElement; frame: { x: number; y: number; w: number; h: number }; start: Box; pointer: Point; last: Box }
   | { kind: "flex-resize"; id: string; element: HTMLElement; handle: Handle; pointer: Point; startW: number; startH: number; w: number; h: number }
-  | { kind: "draw"; tool: Exclude<Tool, "select">; target: DropTarget; frame: { x: number; y: number; w: number; h: number }; start: Point; current: Point; shift: boolean; alt: boolean };
+  | { kind: "draw"; tool: Exclude<Tool, "select">; target: DropTarget; frame: { x: number; y: number; w: number; h: number }; start: Point; current: Point; shift: boolean; alt: boolean; targets: SnapTargets | null };
 
 type Editing = { id: string; path: number[] | null; element: HTMLElement; original: string };
 
@@ -510,11 +513,11 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
     element.style.transform = transforms.join(" ") || "none";
   };
 
-  const siblingBounds = (element: HTMLElement, frame: { x: number; y: number }) => {
-    const parent = element.parentElement;
-    if (!parent) return [];
+  const siblingBounds = (element: HTMLElement, frame: { x: number; y: number }) => (element.parentElement ? childBounds(element.parentElement, frame, element) : []);
+
+  const childBounds = (parent: HTMLElement, frame: { x: number; y: number }, element: HTMLElement | null) => {
     return Array.from(parent.children)
-      .filter((child): child is HTMLElement => child !== element && child instanceof (element.ownerDocument.defaultView as typeof window).HTMLElement && child.hasAttribute("data-lm-node"))
+      .filter((child): child is HTMLElement => child !== element && child instanceof (parent.ownerDocument.defaultView as typeof window).HTMLElement && child.hasAttribute("data-lm-node"))
       .map((child) => {
         const r = rectOf(child);
         return { left: r.left - frame.x, top: r.top - frame.y, right: r.left + r.width - frame.x, bottom: r.top + r.height - frame.y };
@@ -628,8 +631,10 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
           const frameEl = nodeElement(doc, dropTarget.parentId);
           if (!frameEl) return;
           const frame = frameGeometry(frameEl);
-          const start = pointerIn(event, frame);
-          interactionRef.current = { kind: "draw", tool: activeTool, target: dropTarget, frame, start, current: start, shift: event.shiftKey, alt: event.altKey };
+          // Drawn boxes line up with the frame and with what is already there; text and lines go where the pointer is.
+          const targets = dropTarget.point && activeTool !== "text" && activeTool !== "line" ? snapTargets(frame, childBounds(frameEl, frame, null)) : null;
+          const start = snapPoint(pointerIn(event, frame), event.ctrlKey || event.metaKey ? null : targets, 6 / z).point;
+          interactionRef.current = { kind: "draw", tool: activeTool, target: dropTarget, frame, start, current: start, shift: event.shiftKey, alt: event.altKey, targets };
           (target as Element).setPointerCapture?.(event.pointerId);
           overlays();
           return;
@@ -735,7 +740,9 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
       const snapOff = event.ctrlKey || event.metaKey;
       const threshold = 6 / z;
       if (interaction.kind === "draw") {
-        interaction.current = pointerIn(event, interaction.frame);
+        const snapped = snapPoint(pointerIn(event, interaction.frame), snapOff || event.shiftKey || event.altKey ? null : interaction.targets, threshold);
+        interaction.current = snapped.point;
+        showGuides(interaction.frame, snapped.guideX, snapped.guideY);
         interaction.shift = event.shiftKey;
         interaction.alt = event.altKey;
         const { start, current, frame } = interaction;
@@ -1128,6 +1135,22 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
   useImperativeHandle(
     ref,
     () => ({
+      reveal: (id: string) => {
+        const iframe = iframeRef.current;
+        const element = iframe?.contentDocument ? nodeElement(iframe.contentDocument, id) : null;
+        if (!iframe || !element) return false;
+        let area = iframe.parentElement;
+        while (area && !(area.scrollHeight > area.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(area).overflowY))) area = area.parentElement;
+        if (!area) return true;
+        const page = iframe.getBoundingClientRect();
+        const view = area.getBoundingClientRect();
+        const rect = element.getBoundingClientRect();
+        const scale = iframe.offsetWidth ? page.width / iframe.offsetWidth : 1;
+        const top = page.top + rect.top * scale - view.top;
+        const height = rect.height * scale;
+        if (top < 0 || top + height > view.height) area.scrollTop += top - Math.max(110, (view.height - height) / 2);
+        return true;
+      },
       measureFrame: (frameId: string) => {
         const doc = iframeRef.current?.contentDocument;
         const frameEl = doc ? nodeElement(doc, frameId) : null;
