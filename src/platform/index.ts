@@ -221,6 +221,14 @@ export async function appVersion(): Promise<string> {
 
 export type AvailableUpdate = { version: string; notes: string; install: (onProgress: (percent: number | null) => void) => Promise<void> };
 
+/** The updater reports a missing latest.json (no published release yet) and being offline in English; say what it means. */
+export function updateErrorMessage(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error);
+  if (/valid release JSON|404/i.test(text)) return "公開されている更新がまだありません。";
+  if (/error sending request|dns|connect|timed? ?out|network/i.test(text)) return "更新を確認できませんでした。インターネットにつながっているか確かめて、もう一度お試しください。";
+  return `更新情報を取得できませんでした: ${text}`;
+}
+
 export async function checkForUpdate(): Promise<AvailableUpdate | null> {
   if (!isDesktop) return null;
   const { check } = await import("@tauri-apps/plugin-updater");

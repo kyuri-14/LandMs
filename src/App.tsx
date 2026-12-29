@@ -23,6 +23,7 @@ import {
   Pencil,
   Plus,
   Redo2,
+  RefreshCw,
   Save,
   Settings2,
   Shapes,
@@ -66,6 +67,7 @@ import { alignPlacement } from "./editor/transform";
 import {
   appVersion,
   checkForUpdate,
+  updateErrorMessage,
   exportEpub,
   exportFiles,
   exportTextFile,
@@ -889,7 +891,7 @@ export default function App() {
           showToast(`LandMs ${found.version} を利用できます。`, "info", { label: "詳細", run: () => setUpdateOpen(true) });
         }
       } catch (error) {
-        setUpdate({ status: manual ? "error" : "idle", message: `更新情報を取得できませんでした: ${String(error)}` });
+        setUpdate({ status: manual ? "error" : "idle", message: updateErrorMessage(error) });
       }
     },
     [showToast],
@@ -1063,6 +1065,8 @@ export default function App() {
               <button onClick={() => void runExport("single")}><Upload size={14} />1ファイルHTMLを書き出す</button>
               <button onClick={() => void runExport("htfl")}><Upload size={14} />HTFL プロジェクトを書き出す</button>
               <button onClick={() => void runExport("modules")}><Upload size={14} />Foling モジュールを書き出す</button>
+              <hr />
+              <button onClick={() => void checkUpdates(true)}><RefreshCw size={14} />アップデートを確認…</button>
             </div>
           )}
         </div>
