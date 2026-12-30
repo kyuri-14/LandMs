@@ -11,7 +11,7 @@ import { DEFAULT_BOX, maskKinds } from "./masks";
 import { createRoot } from "./project";
 import { createShape } from "./shapes";
 import { deepClone, newBookId } from "./tree";
-import type { AxisSize, BookSettings, FrameNode, LayoutNode, ModuleBox, Placement, Project, Screen, ShapeKind, ShapeNode } from "./types";
+import type { SlotSettings, AxisSize, BookSettings, FrameNode, LayoutNode, ModuleBox, Placement, Project, Screen, ShapeKind, ShapeNode } from "./types";
 
 export const PROJECT_EXTENSION = "landms";
 
@@ -66,7 +66,7 @@ function moduleBox(value: unknown): { box?: ModuleBox } {
   const d = DEFAULT_BOX;
   return {
     box: {
-      shape: oneOf(raw.shape, maskKinds, d.shape),
+      shape: oneOf(raw.shape, maskKinds.filter((kind) => kind !== "custom"), d.shape),
       radius: Math.max(0, finite(raw.radius, d.radius)),
       inset: raw.inset !== false,
       padding: Math.max(0, finite(raw.padding, d.padding)),
@@ -75,8 +75,22 @@ function moduleBox(value: unknown): { box?: ModuleBox } {
       align: oneOf(raw.align, ["fill", "start", "center", "end"] as const, d.align),
       scale: Math.min(10, Math.max(0.05, finite(raw.scale, d.scale))),
       scaleWithSize: raw.scaleWithSize === true,
+      ...(raw.pageText === true ? { pageText: true } : {}),
     },
   };
+}
+
+/** Outline of a waku. A drawn outline without usable corners falls back to a rectangle. */
+function outline(value: unknown): { slot?: SlotSettings } {
+  if (!value || typeof value !== "object") return {};
+  const raw = value as Record<string, unknown>;
+  const shape = oneOf(raw.shape, maskKinds, "none");
+  const radius = Math.max(0, finite(raw.radius, 0));
+  if (shape !== "custom") return { slot: { shape, radius } };
+  const points = (Array.isArray(raw.points) ? raw.points : []).filter(
+    (point): point is [number, number] => Array.isArray(point) && point.length === 2 && point.every((part) => typeof part === "number" && Number.isFinite(part)),
+  );
+  return { slot: points.length >= 3 ? { shape, radius, points: points.map(([x, y]) => [x, y]) } : { shape: "none", radius } };
 }
 
 function book(value: unknown): { book?: BookSettings } {
@@ -127,6 +141,7 @@ function shape(raw: Record<string, unknown>, id: string, name: string, hidden: b
     image: { ...image, src: typeof image.src === "string" ? image.src : base.image.src, fit: oneOf(image.fit, ["cover", "contain", "fill"] as const, "cover") },
     href: typeof raw.href === "string" ? raw.href : "",
     hidden,
+    ...(raw.content === true ? { content: true as const } : {}),
   };
 }
 
@@ -150,6 +165,7 @@ function node(value: unknown, where: string): LayoutNode {
       hidden,
       ...withPlacement(raw.place),
       ...moduleBox(raw.box),
+      ...(raw.content === true ? { content: true as const } : {}),
     };
   }
   return frame(raw, where);
@@ -175,9 +191,7 @@ function frame(raw: Record<string, unknown>, where: string): FrameNode {
     style: { ...base.style, ...((raw.style as object) ?? {}) },
     hidden: raw.hidden === true,
     ...withPlacement(raw.place),
-    ...(raw.slot && typeof raw.slot === "object"
-      ? { slot: { shape: oneOf((raw.slot as Record<string, unknown>).shape, maskKinds, "none"), radius: Math.max(0, finite((raw.slot as Record<string, unknown>).radius, 0)) } }
-      : {}),
+    ...outline(raw.slot),
     children,
   };
 }

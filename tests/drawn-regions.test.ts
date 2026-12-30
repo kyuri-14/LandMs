@@ -1,24 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, test } from "vitest";
-import { placementDeclarations } from "../src/core/layout";
-import { createFrame, createModuleInstance } from "../src/core/project";
+import { createFrame } from "../src/core/project";
 import { builtinByName } from "../src/core/builtins";
-import { canSplit, drawnSlot, layoutFromFrame, nextSlotName, parseLayouts, setFreeHeight, splitSlot } from "../src/core/regions";
+import { canSplit, layoutFromFrame, parseLayouts, splitSlot } from "../src/core/regions";
 import { templateRegions, templateSlots } from "../src/core/templates";
 import type { FrameNode } from "../src/core/types";
-import { fillSlot } from "../src/editor/placementOps";
+import { createWaku, fillWithModule } from "../src/core/waku";
 import { snapPoint } from "../src/editor/transform";
 
 const page = { w: 1000, h: 800 };
-const slot = drawnSlot("区画 1", { x: 100, y: 50, w: 600, h: 300 }, page);
+const slot = createWaku("区画 1", { x: 100, y: 50, w: 600, h: 300 }, page);
 const free = (children: FrameNode["children"]) => createFrame("free", { height: { mode: "fixed", value: page.h }, children });
 
-describe("drawn regions", () => {
-  test("names count up and skip the ones in use", () => {
-    expect(nextSlotName(free([]))).toBe("区画 1");
-    expect(nextSlotName(free([slot]))).toBe("区画 2");
-  });
-
+describe("dividing waku", () => {
   test("dividing fills the same area, with equal parts and gaps", () => {
     const parts = splitSlot(slot, "columns", 3, 30);
     expect(parts.map((part) => [part.place!.x, part.place!.w])).toEqual([[100, 180], [310, 180], [520, 180]]);
@@ -38,25 +32,13 @@ describe("drawn regions", () => {
     expect(part.slot!.shape).toBe("none");
     expect(part.place!.keepRatio).toBeUndefined();
   });
-
-  test("a longer page moves and stretches nothing", () => {
-    for (const vertical of ["top", "bottom", "center", "scale", "stretch"] as const) {
-      const child = { ...slot, place: { ...slot.place!, vertical } };
-      const [next] = setFreeHeight(free([child]), 1200).children;
-      expect([next.place!.y, next.place!.h, next.place!.ph], vertical).toEqual([50, 300, 1200]);
-    }
-    // The page had been made taller before, without the child being touched.
-    const stale = { ...slot, place: { ...slot.place!, vertical: "scale" as const, ph: 400 } };
-    expect(setFreeHeight(free([stale]), 1000).children[0].place).toMatchObject({ y: 100, h: 600, ph: 1000 });
-    expect(placementDeclarations(slot.place, slot.width, slot.height).join()).toContain("top: 50px");
-  });
 });
 
 describe("the user's own layouts", () => {
-  const circle: FrameNode = { ...drawnSlot("円", { x: 700, y: 400, w: 200, h: 200 }, page), slot: { shape: "ellipse", radius: 0 } };
+  const circle: FrameNode = { ...createWaku("円", { x: 700, y: 400, w: 200, h: 200 }, page), slot: { shape: "ellipse", radius: 0 } };
 
   test("saved from empty and filled regions alike, and restored exactly", () => {
-    const filled = fillSlot(circle, createModuleInstance(builtinByName.carousel.def));
+    const filled = fillWithModule(circle, builtinByName.carousel.def);
     const layout = layoutFromFrame(free([slot, filled]), " 商品紹介 ", page.w, page.h)!;
     expect(layout.label).toBe("商品紹介");
     const [restored] = parseLayouts(JSON.stringify([layout]));

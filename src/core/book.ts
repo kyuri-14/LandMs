@@ -2,9 +2,10 @@
 //
 // E-book projects: every screen is one page of a fixed size.
 
-import { createBlankProject, createFrame, createRoot } from "./project";
+import { createBlankProject } from "./project";
 import { cloneWithNewIds, newBookId, newId } from "./tree";
-import type { BookSettings, FrameNode, Project, Screen } from "./types";
+import type { BookSettings, Project, Screen } from "./types";
+import { createPageFrame, setPageSize } from "./waku";
 
 export type PageSize = { id: string; label: string; w: number; h: number };
 
@@ -23,21 +24,8 @@ export function createBookSettings(direction: BookSettings["direction"] = "ltr")
   return { identifier: newBookId(), author: "", publisher: "", direction, spread: false, cover: "" };
 }
 
-/** A free-layout root of exactly one page. */
-export function createPageRoot(h: number): FrameNode {
-  const root = createRoot();
-  const free = createFrame("free");
-  return {
-    ...root,
-    name: "ページ",
-    layout: free.layout,
-    height: { mode: "fixed", value: h },
-    style: { ...root.style, background: "#ffffff", clip: true },
-  };
-}
-
 export function createPage(w: number, h: number, name: string): Screen {
-  return { id: newId("s"), name, icon: "custom", canvasWidth: w, canvasHeight: h, minWidth: null, maxWidth: null, root: createPageRoot(h) };
+  return { id: newId("s"), name, icon: "custom", canvasWidth: w, canvasHeight: h, minWidth: null, maxWidth: null, root: createPageFrame(h, "#ffffff") };
 }
 
 export function createBookProject(size: { w: number; h: number }, direction: BookSettings["direction"], title = "Untitled"): Project {
@@ -80,13 +68,5 @@ export function movePage(project: Project, id: string, to: number): Project {
 
 /** Give every page a new size. Contents keep their position and size. */
 export function resizePages(project: Project, w: number, h: number): Project {
-  return {
-    ...project,
-    screens: project.screens.map((screen) => ({
-      ...screen,
-      canvasWidth: w,
-      canvasHeight: h,
-      root: screen.root.layout.mode === "free" ? { ...screen.root, height: { mode: "fixed" as const, value: h } } : screen.root,
-    })),
-  };
+  return { ...project, screens: project.screens.map((screen) => ({ ...setPageSize(screen, w, h), canvasHeight: h })) };
 }

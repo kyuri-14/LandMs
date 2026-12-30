@@ -10,8 +10,8 @@
 //   • free frames place children anywhere (Illustrator / InDesign); a child
 //     is `position: absolute` with its Placement and constraints.
 
-import { maskByKind, maskDeclarations } from "./masks";
-import type { AxisSize, FlexDirection, FrameNode, ModuleBox, ModuleNode, Placement } from "./types";
+import { maskByKind, maskDeclarations, outlineDeclarations, outlineOf } from "./masks";
+import type { AxisSize, FlexDirection, FrameNode, ModuleBox, ModuleNode, Placement, SlotSettings } from "./types";
 
 export type ParentContext = { mode: "flex"; direction: FlexDirection } | { mode: "free" };
 /** A plain direction is accepted as shorthand for a flex parent. */
@@ -205,7 +205,12 @@ export function sizingDeclarations(width: AxisSize, height: AxisSize, parent: Pa
   return decls;
 }
 
-export function frameDeclarations(frame: FrameNode, parent: ParentArg): string[] {
+export type FrameOptions = {
+  /** Something inside opens page-wide layers: no transform or clip-path around it. */
+  overlay?: boolean;
+};
+
+export function frameDeclarations(frame: FrameNode, parent: ParentArg, options: FrameOptions = {}): string[] {
   const context = toParentContext(parent);
   const { layout, style } = frame;
   const free = isFree(frame);
@@ -231,7 +236,7 @@ export function frameDeclarations(frame: FrameNode, parent: ParentArg): string[]
       );
     }
   }
-  decls.push(...sizingDeclarations(frame.width, frame.height, context, frame.place));
+  decls.push(...sizingDeclarations(frame.width, frame.height, context, frame.place, { avoidTransform: options.overlay }));
   if (free && context === null && frame.height.mode === "fixed") decls.push(`height: ${px(frame.height.value)};`);
   // Absolute children do not give a frame any height: never let a free frame collapse.
   if (free && context?.mode !== "free" && frame.height.mode === "hug") decls.push("min-height: 320px;");
@@ -239,7 +244,14 @@ export function frameDeclarations(frame: FrameNode, parent: ParentArg): string[]
   if (style.color && style.color !== "inherit") decls.push(`color: ${style.color};`);
   if (style.radius) decls.push(`border-radius: ${px(style.radius)};`);
   if (style.borderWidth) decls.push(`border: ${px(style.borderWidth)} solid ${style.borderColor || "currentColor"};`);
-  if (frame.slot) decls.push(...maskDeclarations(frame.slot.shape, frame.slot.radius));
+  if (style.opacity !== undefined && style.opacity < 100) decls.push(`opacity: ${round(Math.max(0, style.opacity) / 100)};`);
+  if (style.shadow === "soft") decls.push("box-shadow: 0 12px 32px rgba(0, 0, 0, .18);");
+  if (style.shadow === "hard") decls.push("box-shadow: 6px 6px 0 #17201d;");
+  if (frame.slot) {
+    const outline = outlineOf(frame.slot);
+    if (!outline.clip || !options.overlay) decls.push(...outlineDeclarations(frame.slot));
+    if (frame.slot.shape !== "none" && !outline.clip && !style.clip) decls.push("overflow: hidden;");
+  }
   if (style.clip) decls.push("overflow: hidden;");
   if (style.sticky && context?.mode !== "free") decls.push("position: sticky;", "top: 0;", "z-index: 50;");
   return decls;
@@ -253,6 +265,8 @@ function definite(size: AxisSize, constraint: string | undefined, free: boolean)
 export type ModuleOptions = {
   /** The module opens page-wide layers (menus, dialogs): see `hasPageOverlay`. */
   overlay?: boolean;
+  /** The waku this module is the content of: it has the outline, the module only stays inside it. */
+  outline?: SlotSettings;
 };
 
 export function moduleDeclarations(module: ModuleNode, parent: ParentArg, options: ModuleOptions = {}): string[] {
@@ -275,7 +289,7 @@ export function boxDeclarations(module: ModuleNode, box: ModuleBox, parent: Pare
   const decls = sizingDeclarations(module.width, module.height, context, module.place, { avoidTransform: options.overlay });
   const fixedWidth = definite(module.width, module.place?.horizontal, free);
   const fixedHeight = definite(module.height, module.place?.vertical, free);
-  const mask = maskByKind[box.shape];
+  const mask = options.outline ? outlineOf(options.outline) : maskByKind[box.shape];
   const inset = box.inset ? mask.inset : ([0, 0, 0, 0] as const);
   const track = (before: number, after: number, middle: string) => (before || after ? `${before}% ${middle} ${after}%` : middle);
   decls.push(
@@ -287,19 +301,21 @@ export function boxDeclarations(module: ModuleNode, box: ModuleBox, parent: Pare
   if (box.background && box.background !== "transparent") decls.push(`background-color: ${box.background};`);
   if (box.color && box.color !== "inherit") decls.push(`color: ${box.color};`);
   // Text sizes written in `cqi` follow the box instead of the window.
-  if (fixedWidth && !options.overlay) decls.push("container-type: inline-size;");
+  if (fixedWidth && !options.overlay && !box.pageText) decls.push("container-type: inline-size;");
+  // `z-index` used inside a module must not reach over a waku lying on top of it.
+  if (options.outline) return options.overlay ? decls : [...decls, "isolation: isolate;"];
   if (!mask.clip || !options.overlay) decls.push(...maskDeclarations(box.shape, box.radius));
   if (box.shape !== "none" && !mask.clip) decls.push("overflow: hidden;");
   return decls;
 }
 
 /** The module inside its box. */
-export function boxedModuleDeclarations(module: ModuleNode, box: ModuleBox, parent: ParentArg): string[] {
+export function boxedModuleDeclarations(module: ModuleNode, box: ModuleBox, parent: ParentArg, options: ModuleOptions = {}): string[] {
   const free = toParentContext(parent)?.mode === "free";
   const fixedWidth = definite(module.width, module.place?.horizontal, free);
   const fixedHeight = definite(module.height, module.place?.vertical, free);
   const decls: string[] = [];
-  if (box.inset && maskByKind[box.shape].inset.some(Boolean)) decls.push("grid-area: 2 / 2;");
+  if (box.inset && (options.outline ? outlineOf(options.outline) : maskByKind[box.shape]).inset.some(Boolean)) decls.push("grid-area: 2 / 2;");
   // The box decides the size now: undo limits written for a page (max-width: 42em …).
   if (fixedWidth) decls.push("width: 100%;", "min-width: 0;", "max-width: none;");
   if (fixedHeight) {

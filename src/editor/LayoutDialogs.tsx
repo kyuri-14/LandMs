@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Dialogs for starting a project, choosing a layout template and e-book settings.
 
-import { BookOpen, LayoutTemplate, MonitorSmartphone, Move, Save, SquareDashedMousePointer, Trash2 } from "lucide-react";
+import { BookOpen, LayoutTemplate, MonitorSmartphone, Save, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { pageSizes } from "../core/book";
-import { masks } from "../core/masks";
+import { masks, outlineDeclarations } from "../core/masks";
+import { siteSizes } from "../core/site";
 import { regionCount, templateRegions, templatesFor, type LayoutTemplate as Template } from "../core/templates";
-import type { BookSettings, MaskKind, Project } from "../core/types";
+import type { BookSettings, MaskKind, Project, SlotSettings } from "../core/types";
 import { Modal } from "./Dialogs";
 import { Field, NumberInput, Segmented, Select, TextInput, Toggle } from "./fields";
 
@@ -36,6 +37,12 @@ export function MaskPicker({ value, onChange, allowClip = true }: { value: MaskK
   );
 }
 
+function outlineStyle(slot: SlotSettings, scale: number): React.CSSProperties {
+  if (slot.shape === "none" || slot.shape === "rounded") return { borderRadius: Math.max(1, slot.radius * scale) };
+  const css = outlineDeclarations(slot).join("");
+  return { borderRadius: /border-radius:\s*([^;]+)/.exec(css)?.[1], clipPath: /clip-path:\s*([^;]+)/.exec(css)?.[1] };
+}
+
 function TemplatePicture({ template, w, h }: { template: Template; w: number; h: number }) {
   const scale = Math.min(150 / w, 130 / h);
   return (
@@ -48,7 +55,7 @@ function TemplatePicture({ template, w, h }: { template: Template; w: number; h:
             top: region.y * scale,
             width: region.w * scale,
             height: region.h * scale,
-            borderRadius: region.slot.shape === "ellipse" ? "50%" : region.slot.shape === "arch" ? "50% 50% 0 0 / 40% 40% 0 0" : Math.max(1, region.slot.radius * scale),
+            ...outlineStyle(region.slot, scale),
           }}
         />
       ))}
@@ -59,41 +66,30 @@ function TemplatePicture({ template, w, h }: { template: Template; w: number; h:
 type TemplateDialogProps = {
   width: number;
   height: number;
-  /** E-book pages and empty frames have a fixed size already. */
-  fixedSize: boolean;
   note: string;
   /** Layouts the user saved. */
   own: Template[];
   /** How many regions the current division has (0: nothing to save). */
   savable: number;
-  onDraw: () => void;
   onSave: (label: string) => void;
   onRemove: (id: string) => void;
-  onPick: (template: Template, height: number) => void;
+  onPick: (template: Template) => void;
   onClose: () => void;
 };
 
-export function TemplateDialog({ width, height, fixedSize, note, own, savable, onDraw, onSave, onRemove, onPick, onClose }: TemplateDialogProps) {
+export function TemplateDialog({ width, height, note, own, savable, onSave, onRemove, onPick, onClose }: TemplateDialogProps) {
   const [label, setLabel] = useState("");
-  const [h, setH] = useState(height);
   return (
-    <Modal title="レイアウトを決める" subtitle="自分で区切るか、ひな形から選びます" icon={<LayoutTemplate size={18} />} onClose={onClose} wide>
-      <button className="draw-entry" onClick={onDraw}>
-        <SquareDashedMousePointer size={22} strokeWidth={1.6} />
-        <span>
-          <strong>自分で区切る</strong>
-          <small>マウスでドラッグして、好きな位置と大きさの区画を描きます。あとから合うモジュールを入れられます。</small>
-        </span>
-      </button>
+    <Modal title="レイアウト" subtitle={note} icon={<LayoutTemplate size={18} />} onClose={onClose} wide>
       <h3 className="template-heading">自分のレイアウト</h3>
       {own.length > 0 && (
         <div className="template-grid">
           {own.map((template) => (
             <div key={template.id} className="own-layout">
-              <button onClick={() => onPick(template, h)}>
-                <TemplatePicture template={template} w={width} h={h} />
+              <button onClick={() => onPick(template)}>
+                <TemplatePicture template={template} w={width} h={height} />
                 <strong>{template.label}</strong>
-                <small>{regionCount(template)} 区画</small>
+                <small>{regionCount(template)} 枠</small>
               </button>
               <button className="own-remove" onClick={() => onRemove(template.id)} title={`「${template.label}」を一覧から消す`} aria-label={`「${template.label}」を一覧から消す`}>
                 <Trash2 size={13} />
@@ -114,25 +110,19 @@ export function TemplateDialog({ width, height, fixedSize, note, own, savable, o
           <TextInput value={label} placeholder="名前（例: 商品紹介）" onChange={setLabel} />
           <button className="ghost-button" type="submit">
             <Save size={14} />
-            今の区切り（{savable} 区画）を保存
+            今の並べ方（{savable} 枠）を保存
           </button>
         </form>
       ) : (
-        own.length === 0 && <p className="field-help">自分で区切ったあとにここを開くと、名前を付けて保存し、ほかのページでも使えます。</p>
+        own.length === 0 && <p className="field-help">枠を並べたあとにここを開くと、並べ方に名前を付けて保存し、ほかのページでも使えます。</p>
       )}
       <h3 className="template-heading">ひな形</h3>
-      <p className="field-help">{note}</p>
-      <div className="template-size">
-        <span>大きさ</span>
-        <strong>{Math.round(width)}</strong> ×{" "}
-        {fixedSize ? <strong>{Math.round(h)} px</strong> : <NumberInput value={Math.round(h)} min={80} max={6000} onChange={setH} />}
-      </div>
       <div className="template-grid">
-        {templatesFor(width, h).map((template) => (
-          <button key={template.id} onClick={() => onPick(template, h)}>
-            <TemplatePicture template={template} w={width} h={h} />
+        {templatesFor(width, height).map((template) => (
+          <button key={template.id} onClick={() => onPick(template)}>
+            <TemplatePicture template={template} w={width} h={height} />
             <strong>{template.label}</strong>
-            <small>{regionCount(template)} 区画</small>
+            <small>{regionCount(template)} 枠</small>
           </button>
         ))}
       </div>
@@ -140,19 +130,21 @@ export function TemplateDialog({ width, height, fixedSize, note, own, savable, o
   );
 }
 
-export type NewProjectChoice = { kind: "site-free" | "site-flow" } | { kind: "book"; w: number; h: number; direction: BookSettings["direction"]; title: string };
+export type NewProjectChoice = { kind: "site"; w: number; h: number } | { kind: "book"; w: number; h: number; direction: BookSettings["direction"]; title: string };
 
 export function NewProjectDialog({ onCreate, onClose }: { onCreate: (choice: NewProjectChoice) => void; onClose: () => void }) {
-  const [kind, setKind] = useState<NewProjectChoice["kind"]>("site-free");
-  const [size, setSize] = useState("ebook");
+  const [kind, setKind] = useState<NewProjectChoice["kind"]>("site");
+  const [sizes, setSizes] = useState({ site: siteSizes[0].id, book: "ebook" });
+  const size = sizes[kind];
+  const setSize = (value: string) => setSizes({ ...sizes, [kind]: value });
   const [custom, setCustom] = useState({ w: 768, h: 1024 });
   const [direction, setDirection] = useState<BookSettings["direction"]>("ltr");
   const [title, setTitle] = useState("");
-  const preset = pageSizes.find((item) => item.id === size);
+  const presets = kind === "book" ? pageSizes : siteSizes;
+  const preset = presets.find((item) => item.id === size);
   const page = preset ?? custom;
   const kinds = [
-    { value: "site-free" as const, icon: Move, label: "Webサイト（自由に置く）", text: "Illustrator のように、好きな位置と大きさで置く" },
-    { value: "site-flow" as const, icon: MonitorSmartphone, label: "Webサイト（並べて作る）", text: "ヘッダー・本文・フッターを順に並べる。長い文章向き" },
+    { value: "site" as const, icon: MonitorSmartphone, label: "Webサイト", text: "HTML / CSS / JS と Foling 用に書き出す" },
     { value: "book" as const, icon: BookOpen, label: "電子書籍", text: "決まった大きさのページを作り、EPUB で書き出す" },
   ];
   return (
@@ -164,7 +156,7 @@ export function NewProjectDialog({ onCreate, onClose }: { onCreate: (choice: New
           <span />
           <div className="button-row">
             <button className="ghost-button" onClick={onClose}>キャンセル</button>
-            <button className="primary-button" onClick={() => onCreate(kind === "book" ? { kind, w: page.w, h: page.h, direction, title: title.trim() || "Untitled" } : { kind })}>作成</button>
+            <button className="primary-button" onClick={() => onCreate(kind === "book" ? { kind, w: page.w, h: page.h, direction, title: title.trim() || "Untitled" } : { kind, w: page.w, h: page.h })}>作成</button>
           </div>
         </>
       }
@@ -183,25 +175,26 @@ export function NewProjectDialog({ onCreate, onClose }: { onCreate: (choice: New
           );
         })}
       </div>
-      {kind === "book" && (
-        <div className="form-grid">
+      <div className="form-grid">
+        {kind === "book" && (
           <Field label="書名">
             <TextInput value={title} placeholder="Untitled" onChange={setTitle} />
           </Field>
-          <Field label="ページの大きさ">
-            <Select value={size} options={[...pageSizes.map((item) => ({ value: item.id, label: `${item.label}（${item.w} × ${item.h}）` })), { value: "custom", label: "自分で決める" }]} onChange={setSize} />
+        )}
+        <Field label="ページの大きさ">
+          <Select value={size} options={[...presets.map((item) => ({ value: item.id, label: `${item.label}（${item.w} × ${item.h}）` })), { value: "custom", label: "自分で決める" }]} onChange={setSize} />
+        </Field>
+        {size === "custom" && (
+          <Field label="幅・高さ">
+            <div className="inline-pair">
+              <NumberInput value={custom.w} min={100} max={4000} onChange={(w) => setCustom({ ...custom, w })} />
+              <NumberInput value={custom.h} min={100} max={20000} onChange={(h) => setCustom({ ...custom, h })} />
+            </div>
           </Field>
-          {size === "custom" && (
-            <Field label="幅・高さ">
-              <div className="inline-pair">
-                <NumberInput value={custom.w} min={100} max={4000} onChange={(w) => setCustom({ ...custom, w })} />
-                <NumberInput value={custom.h} min={100} max={4000} onChange={(h) => setCustom({ ...custom, h })} />
-              </div>
-            </Field>
-          )}
-          <DirectionField value={direction} onChange={setDirection} />
-        </div>
-      )}
+        )}
+        {kind === "book" && <DirectionField value={direction} onChange={setDirection} />}
+      </div>
+      <p className="field-help">ページは、枠をいくつ置いてもこの大きさのままです。大きさはあとから変えられます。</p>
     </Modal>
   );
 }

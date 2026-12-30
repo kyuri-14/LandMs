@@ -15,7 +15,7 @@ import { boxDeclarations, boxedModuleDeclarations, frameDeclarations, isFree, me
 import { hasPageOverlay } from "./masks";
 import { pageKeys, screenKeys, screenSwitchCss } from "./screens";
 import { shapeSnapshot } from "./shapes";
-import { deepClone, displayName } from "./tree";
+import { deepClone, displayName, isPlainFrame } from "./tree";
 import type { FolingModuleDef, FolingNodeConfig, FolingSnapshot, FrameNode, LayoutNode, ModuleNode, OutputFile, Project, Screen, ShapeNode } from "./types";
 
 export const HTFL_RESET_CSS = `/* HTFL default reset (toggle via VIEW > CSS リセット) */
@@ -151,7 +151,11 @@ export function buildHtflTree(project: Project, options: BuildOptions = {}): Htf
     if (options.annotate && parent?.mode === "free") snapshot.config = withAttributes(snapshot.config, { "data-lm-free": "" });
   };
 
-  const moduleSnapshot = (module: ModuleNode, parent: ParentContext): FolingSnapshot | null => {
+  /** Menus and dialogs that cover the page must not be trapped by the frames around them. */
+  const opensOverlay = (node: LayoutNode): boolean =>
+    node.kind === "frame" ? node.children.some((child) => !child.hidden && opensOverlay(child)) : node.kind === "module" && hasPageOverlay(moduleDefinition(project, node.module), node.snapshot);
+
+  const moduleSnapshot = (module: ModuleNode, parent: ParentContext, holder: FrameNode): FolingSnapshot | null => {
     const def = moduleDefinition(project, module.module);
     if (def && !usedNames.has(def.name)) {
       usedNames.add(def.name);
@@ -160,7 +164,8 @@ export function buildHtflTree(project: Project, options: BuildOptions = {}): Htf
     const snapshot = deepClone(module.snapshot);
     const box = module.box;
     const overlay = hasPageOverlay(def, module.snapshot);
-    const own = box ? boxedModuleDeclarations(module, box, parent) : moduleDeclarations(module, parent, { overlay });
+    const outline = module.content ? holder.slot : undefined;
+    const own = box ? boxedModuleDeclarations(module, box, parent, { outline }) : moduleDeclarations(module, parent, { overlay });
     snapshot.config = { ...snapshot.config, css: mergeCss(snapshot.config.css, own) || undefined };
     if (options.annotate) {
       const tag = (node: FolingSnapshot, path: number[]) => {
@@ -174,7 +179,7 @@ export function buildHtflTree(project: Project, options: BuildOptions = {}): Htf
     labels.set(snapshot, label);
     let outer = snapshot;
     if (box) {
-      const css = boxDeclarations(module, box, parent, { overlay }).join("\n");
+      const css = boxDeclarations(module, box, parent, { overlay, outline }).join("\n");
       outer = { name: "div", config: { classes: ["lm-box"], css }, children: [snapshot] };
       labels.set(outer, `${label}-box`);
     }
@@ -197,12 +202,12 @@ export function buildHtflTree(project: Project, options: BuildOptions = {}): Htf
     const context = parentContext(frame);
     const children = frame.children
       .filter((child) => !child.hidden)
-      .map((child) => nodeSnapshot(child, context))
+      .map((child) => nodeSnapshot(child, context, frame))
       .filter((child): child is FolingSnapshot => child !== null);
     let config: FolingNodeConfig = {
       ...extra,
       ...(frame.anchor.trim() ? { id: frame.anchor.trim() } : {}),
-      css: frameDeclarations(frame, parent).join("\n"),
+      css: frameDeclarations(frame, parent, { overlay: opensOverlay(frame) }).join("\n"),
     };
     if (options.annotate) {
       config = withAttributes(config, {
@@ -210,6 +215,7 @@ export function buildHtflTree(project: Project, options: BuildOptions = {}): Htf
         "data-lm-kind": "frame",
         ...(isFree(frame) ? { "data-lm-layout": "free" } : {}),
         ...(frame.slot ? { "data-lm-slot": "" } : {}),
+        ...(frame.slot && isPlainFrame(frame) ? { "data-lm-plain": "" } : {}),
         ...(children.length ? {} : { "data-lm-empty": "" }),
       });
     }
@@ -220,8 +226,8 @@ export function buildHtflTree(project: Project, options: BuildOptions = {}): Htf
     return snapshot;
   };
 
-  const nodeSnapshot = (node: LayoutNode, parent: ParentContext): FolingSnapshot | null =>
-    node.kind === "frame" ? frameSnapshot(node, parent) : node.kind === "shape" ? shapeNodeSnapshot(node, parent) : moduleSnapshot(node, parent);
+  const nodeSnapshot = (node: LayoutNode, parent: ParentContext, holder: FrameNode): FolingSnapshot | null =>
+    node.kind === "frame" ? frameSnapshot(node, parent) : node.kind === "shape" ? shapeNodeSnapshot(node, parent) : moduleSnapshot(node, parent, holder);
 
   const roots = screens.map((screen) => {
     const snapshot = frameSnapshot({ ...screen.root, tag: "div", anchor: project.book ? keys[screen.id] : "" }, null, {

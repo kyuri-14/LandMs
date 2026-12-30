@@ -5,11 +5,11 @@
 
 import { rateFit, type Fit, type FitMeasurement } from "../core/fit";
 import { buildHtflTree } from "../core/htfl";
-import { DEFAULT_BOX, safeArea } from "../core/masks";
-import { createFrame, createModuleInstance, createRoot, withModule } from "../core/project";
-import type { AxisSize, FolingModuleDef, ModuleNode, Project, SlotSettings } from "../core/types";
+import { DEFAULT_BOX, isMediaModule, safeArea } from "../core/masks";
+import { createModuleInstance, withModule } from "../core/project";
+import type { AxisSize, FolingModuleDef, LayoutNode, Project, SlotSettings } from "../core/types";
+import { createPageFrame, createWaku, fillWithModule } from "../core/waku";
 import { assetResolver, renderWeb } from "../core/web";
-import { fillSlot } from "./placementOps";
 
 export type PageCode = { css: string; body: string };
 
@@ -19,11 +19,9 @@ const fixed = (value: number): AxisSize => ({ mode: "fixed", value });
 const hug: AxisSize = { mode: "hug", value: 0 };
 
 /** One module alone on a page of the given size, as HTML and CSS. */
-function moduleCode(project: Project, def: FolingModuleDef, node: ModuleNode, w: number, h: number): PageCode {
+function moduleCode(project: Project, def: FolingModuleDef, node: LayoutNode, w: number, h: number): PageCode {
   const registered = withModule(project, def);
-  const root = createRoot([node]);
-  root.layout = { ...createFrame("free").layout };
-  root.style = { ...root.style, background: "transparent" };
+  const root = { ...createPageFrame(h, "transparent"), children: [node] };
   const screen = { id: "fit", name: "fit", icon: "custom" as const, canvasWidth: w, canvasHeight: h, minWidth: null, maxWidth: null, root };
   const single: Project = { ...registered, screens: [screen], book: undefined };
   const tree = buildHtflTree(single, { resolveAsset: assetResolver(project) });
@@ -35,8 +33,8 @@ const at = (w: number, h: number) => ({ x: 0, y: 0, w, h, rotation: 0, flipX: fa
 
 /** How the module looks once it is put into the region (for thumbnails). */
 export function moduleInRegion(project: Project, def: FolingModuleDef, region: RegionSize, scale = 1): PageCode {
-  const slot = { ...createFrame("column"), width: fixed(region.w), height: fixed(region.h), slot: region.slot, place: at(region.w, region.h) };
-  return moduleCode(project, def, fillSlot(slot, createModuleInstance(def), scale), region.w, region.h);
+  const frame = createWaku("枠", { x: 0, y: 0, w: region.w, h: region.h }, region, region.slot);
+  return moduleCode(project, def, fillWithModule(frame, def, scale), region.w, region.h);
 }
 
 export function writePage(doc: Document, code: PageCode): void {
@@ -52,7 +50,7 @@ export function writePage(doc: Document, code: PageCode): void {
 const SCALES = [0.9, 0.8, 0.7, 0.6, 0.5];
 
 function measureModule(doc: Document, project: Project, def: FolingModuleDef, region: RegionSize): FitMeasurement {
-  const area = safeArea(region.slot.shape, region.w, region.h);
+  const area = safeArea(region.slot, region.w, region.h);
   const w = Math.max(1, Math.round(area.w));
   const h = Math.max(1, Math.round(area.h));
   const draw = (width: AxisSize, height: AxisSize, scale = 1): HTMLElement => {
@@ -87,8 +85,7 @@ function measureModule(doc: Document, project: Project, def: FolingModuleDef, re
 
 export type RatedModule = { def: FolingModuleDef; fit: Fit };
 
-/** All candidates, best fit first. */
-export function rankModules(project: Project, defs: FolingModuleDef[], region: RegionSize, viewport: number): RatedModule[] {
+function withHiddenPage<T>(viewport: number, use: (doc: Document) => T): T {
   const iframe = document.createElement("iframe");
   iframe.setAttribute("aria-hidden", "true");
   iframe.tabIndex = -1;
@@ -96,8 +93,32 @@ export function rankModules(project: Project, defs: FolingModuleDef[], region: R
   iframe.style.cssText = `position:fixed;left:-20000px;top:0;width:${viewport}px;height:800px;border:0;visibility:hidden`;
   document.body.appendChild(iframe);
   try {
-    const doc = iframe.contentDocument!;
-    return defs
+    return use(iframe.contentDocument!);
+  } finally {
+    iframe.remove();
+  }
+}
+
+/** A good size for a new waku that holds this module: as large as the module wants to be, within limits. */
+export function naturalSize(project: Project, def: FolingModuleDef, viewport: number, limit: { w: number; h: number }): { w: number; h: number } {
+  return withHiddenPage(viewport, (doc) => {
+    const draw = (width: AxisSize) => {
+      const node = createModuleInstance(def, { width, height: hug, place: at(limit.w, limit.h), box: { ...DEFAULT_BOX } });
+      writePage(doc, moduleCode(project, def, node, limit.w, limit.h));
+      return doc.querySelector<HTMLElement>(".lm-box")!;
+    };
+    const w = Math.ceil(Math.min(limit.w, Math.max(40, draw(hug).offsetWidth + 1)));
+    const natural = Math.ceil(draw(fixed(w)).offsetHeight);
+    const media = isMediaModule(def.snapshot);
+    const h = Math.min(limit.h, Math.max(24, media ? Math.max(natural, Math.round(w * 0.6)) : natural));
+    return { w, h };
+  });
+}
+
+/** All candidates, best fit first. */
+export function rankModules(project: Project, defs: FolingModuleDef[], region: RegionSize, viewport: number): RatedModule[] {
+  return withHiddenPage(viewport, (doc) =>
+    defs
       .map((def) => {
         try {
           return { def, fit: rateFit(region, measureModule(doc, project, def, region)) };
@@ -105,8 +126,6 @@ export function rankModules(project: Project, defs: FolingModuleDef[], region: R
           return { def, fit: { score: 0, label: "測れません", level: "bad" as const, scale: 1 } };
         }
       })
-      .sort((a, b) => b.fit.score - a.fit.score);
-  } finally {
-    iframe.remove();
-  }
+      .sort((a, b) => b.fit.score - a.fit.score),
+  );
 }

@@ -1,32 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Regions the user makes themselves: drawing them, dividing them, making the
-// page longer, and keeping a finished division as a layout to use again.
+// Dividing a waku into equal parts, and keeping an arrangement of waku as a
+// layout to use again.
 
 import { newId } from "./tree";
-import { createSlot, type LayoutTemplate, type Region } from "./templates";
-import { masks } from "./masks";
-import type { AxisSize, FrameNode, LayoutNode, SlotSettings } from "./types";
+import type { LayoutTemplate, Region } from "./templates";
+import { maskKinds } from "./masks";
+import { innerNodes } from "./waku";
+import type { FrameNode, LayoutNode, SlotSettings } from "./types";
 
 const round = (value: number) => Math.round(value * 100) / 100;
 
-/** A region drawn with the mouse. It gets wider with the page but keeps its distance from the top. */
-export function drawnSlot(name: string, box: { x: number; y: number; w: number; h: number }, frame: { w: number; h: number }): FrameNode {
-  const region: Region = { name, x: round(box.x), y: round(box.y), w: Math.max(8, round(box.w)), h: Math.max(8, round(box.h)), slot: { shape: "none", radius: 0 } };
-  return createSlot(region, frame, { horizontal: "scale", vertical: "top" });
-}
-
-/** "区画 1", "区画 2", … — the first number the frame does not use yet. */
-export function nextSlotName(frame: FrameNode): string {
-  const used = new Set(frame.children.map((child) => child.name));
-  let n = 1;
-  while (used.has(`区画 ${n}`)) n += 1;
-  return `区画 ${n}`;
-}
-
 /** Whether a region can be divided: it needs a known place, and must not be turned. */
 export function canSplit(slot: FrameNode): boolean {
-  return !!slot.slot && !!slot.place && slot.place.w > 0 && slot.place.h > 0 && slot.place.rotation === 0;
+  return !!slot.slot && !slot.children.length && !!slot.place && slot.place.w > 0 && slot.place.h > 0 && slot.place.rotation === 0;
 }
 
 /** Largest gap that leaves every part at least 8 px. */
@@ -61,31 +48,6 @@ export function splitSlot(slot: FrameNode, direction: "columns" | "rows", count:
   });
 }
 
-/** Make a free frame taller or shorter without moving or stretching anything in it. */
-export function setFreeHeight(frame: FrameNode, height: number): FrameNode {
-  const now = frame.height.mode === "fixed" ? frame.height.value : 0;
-  const children = frame.children.map((child): LayoutNode => {
-    if (!child.place || !child.place.ph) return child;
-    const place = { ...child.place };
-    // Where the child is drawn now, if the frame changed since it was last edited.
-    const from = now || place.ph;
-    let size: AxisSize = child.height;
-    if (from !== place.ph) {
-      const more = from - place.ph;
-      if (place.vertical === "bottom") place.y += more;
-      if (place.vertical === "center") place.y += more / 2;
-      if (place.vertical === "stretch") place.h += more;
-      if (place.vertical === "scale") {
-        place.y *= from / place.ph;
-        if (!place.keepRatio) place.h *= from / place.ph;
-      }
-      if (size.mode === "fixed") size = { mode: "fixed", value: round(place.h) };
-    }
-    return { ...child, height: size, place: { ...place, y: round(place.y), h: round(place.h), ph: height } } as LayoutNode;
-  });
-  return { ...frame, height: { mode: "fixed", value: height }, children };
-}
-
 // ---------- the user's own layouts ----------
 
 const LIMIT = 60;
@@ -99,8 +61,8 @@ function outlineOf(node: LayoutNode): SlotSettings {
 
 /** The division of a free frame, whether its regions are still empty or already filled. Null when there is nothing to keep. */
 export function layoutFromFrame(frame: FrameNode, label: string, w: number, h: number): LayoutTemplate | null {
-  const regions = frame.children
-    .filter((child) => !child.hidden && child.place && child.place.w > 0 && child.place.h > 0 && !(child.kind === "shape" && child.shape === "line"))
+  const regions = innerNodes(frame)
+    .filter((child) => !child.hidden && child.place && child.place.w > 0 && child.place.h > 0 && !(child.kind === "shape" && (child.shape === "line" || child.shape === "text")))
     .map((child): Region => ({ name: child.name, x: child.place!.x, y: child.place!.y, w: child.place!.w, h: child.place!.h, slot: outlineOf(child) }));
   if (!regions.length || !(w > 0) || !(h > 0)) return null;
   return { id: newId("layout"), label: label.trim() || "自分のレイアウト", orientation: "any", cols: 1, rows: 1, margin: 0, gap: 0, cells: [], drawn: { w, h, regions } };
@@ -121,8 +83,11 @@ export function parseLayouts(text: string | null): LayoutTemplate[] {
     if (typeof item?.id !== "string" || typeof item.label !== "string" || !number(drawn?.w) || !number(drawn.h) || drawn.w <= 0 || drawn.h <= 0 || !Array.isArray(drawn.regions)) return [];
     const regions = drawn.regions.flatMap((region: Partial<Region> | null): Region[] => {
       if (!region || ![region.x, region.y, region.w, region.h].every(number)) return [];
-      const shape = masks.find((mask) => mask.kind === region.slot?.shape)?.kind ?? "none";
-      return [{ name: String(region.name ?? "区画"), x: region.x!, y: region.y!, w: region.w!, h: region.h!, slot: { shape, radius: number(region.slot?.radius) ? region.slot!.radius : 0 } }];
+      const points = region.slot?.points;
+      const known = maskKinds.find((kind) => kind === region.slot?.shape) ?? "none";
+      const usable = Array.isArray(points) && points.length >= 3 && points.every((point) => Array.isArray(point) && point.length === 2 && point.every(number));
+      const shape = known === "custom" && !usable ? "none" : known;
+      return [{ name: String(region.name ?? "枠"), x: region.x!, y: region.y!, w: region.w!, h: region.h!, slot: { shape, radius: number(region.slot?.radius) ? region.slot!.radius : 0, ...(shape === "custom" ? { points } : {}) } }];
     });
     return regions.length ? [{ id: item.id, label: item.label, orientation: "any", cols: 1, rows: 1, margin: 0, gap: 0, cells: [], drawn: { w: drawn.w, h: drawn.h, regions } }] : [];
   });

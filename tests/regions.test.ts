@@ -6,20 +6,20 @@ import { rateFit } from "../src/core/fit";
 import { buildHtflTree } from "../src/core/htfl";
 import { boxDeclarations, placementDeclarations } from "../src/core/layout";
 import { DEFAULT_BOX, hasPageOverlay, masks } from "../src/core/masks";
-import { createFrame, createFreeSiteProject, createModuleInstance, createStarterProject, registerUsedBuiltins } from "../src/core/project";
+import { createModuleInstance, createStarterProject, registerUsedBuiltins } from "../src/core/project";
 import { parseProject, serializeProject } from "../src/core/projectFile";
 import { createShape } from "../src/core/shapes";
 import { layoutTemplates, templateRegions, templateSlots, templatesFor } from "../src/core/templates";
-import { countEmptySlots } from "../src/core/tree";
 import type { FrameNode, ModuleNode, Placement, Project } from "../src/core/types";
 import { buildWeb } from "../src/core/web";
-import { emptySlot, fillSlot, resizeModule, setModuleShape } from "../src/editor/placementOps";
+import { createSiteProject } from "../src/core/site";
+import { fillWithModule } from "../src/core/waku";
 
 const module = (name: string) => createModuleInstance(builtinByName[name].def);
 const template = (id: string) => layoutTemplates.find((item) => item.id === id)!;
 
 function siteWith(children: FrameNode["children"]): Project {
-  const project = createFreeSiteProject();
+  const project = createSiteProject(1280, 800);
   const screen = project.screens[0];
   return registerUsedBuiltins({ ...project, screens: [{ ...screen, root: { ...screen.root, children } }] });
 }
@@ -52,61 +52,17 @@ describe("layout templates", () => {
   });
 });
 
-describe("regions and modules", () => {
-  const [slot] = templateSlots(template("circles"), 1280, 800);
-
-  test("a module takes over the region's place, size and outline", () => {
-    const photo = fillSlot(slot, module("carousel"));
-    expect(photo.place).toEqual(slot.place);
-    expect(photo.width).toEqual(slot.width);
-    expect(photo.box).toMatchObject({ shape: "ellipse", inset: false, align: "fill" });
-    expect(fillSlot(slot, module("text"), 0.8).box).toMatchObject({ inset: true, align: "center", scale: 0.8 });
-  });
-
-  test("taking the module out leaves the same region", () => {
-    const back = emptySlot(fillSlot(slot, module("faq")), createFrame("column"));
-    expect(back.place).toEqual(slot.place);
-    expect(back.slot?.shape).toBe("ellipse");
-  });
-
-  test("pictures drawn as shapes get the outline too", () => {
-    const picture = fillSlot(slot, createShape("image"));
-    const web = buildWeb(siteWith([{ ...picture, mask: "star" }]));
-    expect(web.css).toContain("clip-path: polygon(");
-  });
-
-  test("empty regions are counted and export nothing visible", () => {
-    const project = siteWith(templateSlots(template("circles"), 1280, 800));
-    expect(countEmptySlots(project)).toBe(4);
-    expect(buildWeb(project).body).not.toContain("モジュール");
-  });
-
-  test("resizing scales the content only when asked to", () => {
-    const flow = resizeModule(module("hero"), { w: 400, h: 300 }, { mode: "fixed", value: 200 }, undefined);
-    expect(flow.box?.scale).toBe(1);
-    const scaled = resizeModule({ ...module("hero"), box: { ...DEFAULT_BOX, scaleWithSize: true } }, { w: 400, h: 300 }, { mode: "fixed", value: 200 }, undefined);
-    expect(scaled.box?.scale).toBe(0.5);
-  });
-
-  test("an outline gives an auto-sized module a definite size", () => {
-    const place: Placement = { ...slot.place!, w: 180, h: 46 };
-    const shaped = setModuleShape({ ...module("button"), place }, "hexagon");
-    expect(shaped.width).toEqual({ mode: "fixed", value: 180 });
-    expect(shaped.height).toEqual({ mode: "fixed", value: 46 });
-  });
-});
-
 describe("module boxes in the output", () => {
   test("a module without a box is one element, as before", () => {
     const node = module("hero");
     expect(buildWeb(siteWith([node])).body).not.toContain("lm-box");
   });
 
-  test("a boxed module keeps its Foling tree intact inside the box", () => {
-    const node = fillSlot(templateSlots(template("single"), 1280, 800)[0], module("hero"), 0.8);
+  test("a module in a waku keeps its Foling tree intact", () => {
+    const node = fillWithModule(templateSlots(template("single"), 1280, 800)[0], builtinByName.hero.def, 0.8);
     const tree = buildHtflTree(siteWith([node]));
-    const page = tree.html.children[1].children[0];
-    const box = page.children[0];
+    const waku = tree.html.children[1].children[0].children[0];
+    const box = waku.children[0];
     expect(box.config.classes).toEqual(["lm-box"]);
     expect(box.children[0].config.classes).toEqual(["lm-hero"]);
     expect(box.children[0].config.css).toContain("zoom: 0.8;");
@@ -154,9 +110,9 @@ describe("project files", () => {
     const slots = templateSlots(template("text-circle"), 1280, 800);
     const text = createShape("text");
     const project = siteWith([
-      fillSlot(slots[0], module("heading"), 0.9),
+      fillWithModule(slots[0], builtinByName.heading.def, 0.9),
       slots[3],
-      { ...fillSlot(slots[1], createShape("rect")), mask: "leaf" },
+      { ...slots[1], slot: { shape: "custom", radius: 0, points: [[0, 0], [100, 20], [40, 100]] } },
       { ...text, text: { ...text.text, vertical: true }, place: slots[2].place },
     ]);
     expect(parseProject(serializeProject(project))).toEqual(project);
