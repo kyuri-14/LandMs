@@ -9,14 +9,11 @@
 import {
   AlignCenter,
   AlignCenterHorizontal,
-  AlignCenterVertical,
   AlignEndHorizontal,
-  AlignEndVertical,
   AlignJustify,
   AlignLeft,
   AlignRight,
   AlignStartHorizontal,
-  AlignStartVertical,
   BringToFront,
   FlipHorizontal2,
   FlipVertical2,
@@ -77,13 +74,11 @@ import type {
 import { assetResolver } from "../core/web";
 import { ColorInput, Field, NumberInput, Section, Segmented, Select, TextInput, Toggle } from "./fields";
 import { canHaveContent, EDITABLE_ATTRIBUTES, elementLabel, getParam, previewText, setAttribute, setContent, setParam } from "./moduleFields";
+import { AlignButtons, ArrangeSection, type AlignTarget, type Arrangement } from "./ArrangeSection";
 import { MaskPicker } from "./LayoutDialogs";
 import { ModulePicker } from "./Picker";
 import type { OrderMove } from "./placementOps";
 import type { Selection } from "./store";
-import type { alignPlacement } from "./transform";
-
-type AlignEdge = Parameters<typeof alignPlacement>[1];
 
 type Props = {
   project: Project;
@@ -100,7 +95,11 @@ type Props = {
   onError: (message: string) => void;
   onPageSize: (w: number, h: number) => void;
   onReorder: (move: OrderMove) => void;
-  onAlign: (edge: AlignEdge) => void;
+  /** Everything selected; more than one shows only what works for all. */
+  selectedIds: string[];
+  alignTarget: AlignTarget;
+  onAlignTarget: (target: AlignTarget) => void;
+  onArrange: (action: Arrangement) => void;
   /** Put a module into a waku, in place of what is there. */
   onPlaceModule: (wakuId: string, def: FolingModuleDef, scale: number) => void;
   /** Take the content out and leave the waku. */
@@ -274,29 +273,10 @@ function PlacementSection({ node, props, canTurn = true }: { node: LayoutNode; p
         </Field>
       )}
       <Field label="整列" hint="ページ（または入っている枠）の端・中央にそろえます">
-        <div className="icon-row">
-          <button onClick={() => props.onAlign("left")} title="左揃え">
-            <AlignStartVertical size={14} />
-          </button>
-          <button onClick={() => props.onAlign("hcenter")} title="左右中央">
-            <AlignCenterVertical size={14} />
-          </button>
-          <button onClick={() => props.onAlign("right")} title="右揃え">
-            <AlignEndVertical size={14} />
-          </button>
-          <button onClick={() => props.onAlign("top")} title="上揃え">
-            <AlignStartHorizontal size={14} />
-          </button>
-          <button onClick={() => props.onAlign("vcenter")} title="上下中央">
-            <AlignCenterHorizontal size={14} />
-          </button>
-          <button onClick={() => props.onAlign("bottom")} title="下揃え">
-            <AlignEndHorizontal size={14} />
-          </button>
-        </div>
+        <AlignButtons onArrange={props.onArrange} />
       </Field>
       <OrderButtons onReorder={props.onReorder} />
-      <p className="field-help">ドラッグで移動、四隅で大きさ、丸いつまみで回転（Shift で縦横比・15°刻み）。矢印キーで1px（Shift で10px）動きます。</p>
+      <p className="field-help">ドラッグで移動、四隅で大きさ、丸いつまみで回転（Shift で縦横比・15°刻み）。矢印キーで1px（Shift で10px）動きます。Shift を押しながらほかの枠をクリックすると、いっしょに選んで整列できます。</p>
     </Section>
   );
 }
@@ -1175,8 +1155,33 @@ function ShapeInspector({ shape, parent, props }: { shape: ShapeNode; parent: Fr
   );
 }
 
+/** Several things selected together. */
+function ManyInspector({ props }: { props: Props }) {
+  return (
+    <>
+      <div className="inspector-heading">
+        <span className="selected-type">まとめて選択中</span>
+        <h2>{props.selectedIds.length} 個</h2>
+      </div>
+      <div className="quick-actions">
+        <button onClick={props.onDuplicate} title="複製（Ctrl+D）">
+          <Copy size={13} />複製
+        </button>
+        <button className="danger" onClick={props.onDelete} title="削除（Delete）">
+          <Trash2 size={13} />
+        </button>
+      </div>
+      <ArrangeSection count={props.selectedIds.length} target={props.alignTarget} onTarget={props.onAlignTarget} onArrange={props.onArrange} />
+      <Section title="重なり順">
+        <OrderButtons onReorder={props.onReorder} />
+      </Section>
+    </>
+  );
+}
+
 export function Inspector(props: Props) {
   const { screen, selection } = props;
+  if (props.selectedIds.length > 1) return <ManyInspector props={props} />;
   const id = ownerId(screen.root, selection.id);
   const location = id ? findNode(screen.root, id) : null;
   if (!location) {

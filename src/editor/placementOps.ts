@@ -83,16 +83,20 @@ export function fitNode<T extends LayoutNode>(node: T, parent: FrameNode, option
 
 export type OrderMove = "forward" | "backward" | "front" | "back";
 
-/** Index for `moveNode` (counted before the move) that changes the stacking order. */
-export function orderIndex(index: number, count: number, move: OrderMove): number | null {
-  switch (move) {
-    case "forward":
-      return index < count - 1 ? index + 2 : null;
-    case "backward":
-      return index > 0 ? index - 1 : null;
-    case "front":
-      return index < count - 1 ? count : null;
-    case "back":
-      return index > 0 ? 0 : null;
+/** Change the stacking order of some of a frame's children (back to front). Content stays at the very back. */
+export function reorder(children: LayoutNode[], ids: string[], move: OrderMove): LayoutNode[] {
+  const chosen = new Set(ids);
+  const content = children.filter((child) => child.kind !== "frame" && child.content);
+  const list = children.filter((child) => !content.includes(child));
+  const picked = list.filter((child) => chosen.has(child.id));
+  const rest = list.filter((child) => !chosen.has(child.id));
+  if (move === "front") return [...content, ...rest, ...picked];
+  if (move === "back") return [...content, ...picked, ...rest];
+  // One step past the next thing that is not selected; a group stays together.
+  const step = move === "forward" ? -1 : 1;
+  for (let i = move === "forward" ? list.length - 2 : 1; i >= 0 && i < list.length; i += step) {
+    const next = i - step;
+    if (chosen.has(list[i].id) && !chosen.has(list[next].id)) [list[i], list[next]] = [list[next], list[i]];
   }
+  return [...content, ...list];
 }

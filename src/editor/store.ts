@@ -15,6 +15,10 @@ export type Selection = {
   id: string | null;
   /** Element inside a module (child indexes from the module root). */
   path: number[] | null;
+  /** More things selected together with `id`, all in the same waku or on the page. */
+  others?: string[];
+  /** `id` is the key object: the others line up with it. */
+  key?: boolean;
 };
 
 type State = {
@@ -142,6 +146,7 @@ export function useEditorStore(initial: () => Project) {
     [],
   );
   const select = useCallback((id: string | null, path: number[] | null = null) => dispatch({ type: "select", selection: { id, path } }), []);
+  const selectMany = useCallback((ids: string[], key = false) => dispatch({ type: "select", selection: { id: ids[0] ?? null, path: null, ...(ids.length > 1 ? { others: ids.slice(1), ...(key ? { key } : {}) } : {}) } }), []);
   const setScreen = useCallback((screenId: string) => dispatch({ type: "screen", screenId }), []);
   const undo = useCallback(() => dispatch({ type: "undo" }), []);
   const redo = useCallback(() => dispatch({ type: "redo" }), []);
@@ -160,6 +165,7 @@ export function useEditorStore(initial: () => Project) {
     canRedo: state.future.length > 0,
     commit,
     select,
+    selectMany,
     setScreen,
     undo,
     redo,

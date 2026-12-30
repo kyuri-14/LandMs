@@ -2,7 +2,6 @@
 import { describe, expect, test } from "vitest";
 import { DEFAULT_PLACEMENT, placementDeclarations } from "../src/core/layout";
 import {
-  alignPlacement,
   boundsOf,
   centerOf,
   dragRect,
@@ -115,12 +114,5 @@ describe("placements", () => {
     expect(settled).toMatchObject({ x: 400, y: 100, w: 200, h: 50 });
     const css = (place: Placement) => placementDeclarations(place, { mode: "hug", value: 0 }, { mode: "hug", value: 0 }).find((decl) => decl.startsWith("left"));
     expect(css(settled)).toBe(css(unmeasured));
-  });
-
-  test("aligning inside the frame", () => {
-    const place = { ...DEFAULT_PLACEMENT, x: 13, y: 7, w: 100, h: 50, pw: 500, ph: 300 };
-    expect(alignPlacement(place, "hcenter").x).toBe(200);
-    expect(alignPlacement(place, "right").x).toBe(400);
-    expect(alignPlacement(place, "bottom").y).toBe(250);
   });
 });

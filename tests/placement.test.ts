@@ -3,7 +3,7 @@ import { describe, expect, test } from "vitest";
 import { builtinByName } from "../src/core/builtins";
 import { createFrame, createModuleInstance } from "../src/core/project";
 import { createShape } from "../src/core/shapes";
-import { fitNode, orderIndex } from "../src/editor/placementOps";
+import { fitNode, reorder } from "../src/editor/placementOps";
 
 describe("moving nodes between flex and free frames", () => {
   const free = createFrame("free");
@@ -27,11 +27,17 @@ describe("moving nodes between flex and free frames", () => {
     expect(back.place).toBeUndefined();
   });
 
-  test("stacking order moves", () => {
-    expect(orderIndex(1, 4, "forward")).toBe(3);
-    expect(orderIndex(3, 4, "forward")).toBeNull();
-    expect(orderIndex(1, 4, "backward")).toBe(0);
-    expect(orderIndex(1, 4, "front")).toBe(4);
-    expect(orderIndex(0, 4, "back")).toBeNull();
+  test("stacking order moves, one thing or several, content stays behind", () => {
+    const content = { ...createModuleInstance(builtinByName.logo.def), id: "content", content: true as const };
+    const list = [content, ...["a", "b", "c", "d"].map((id) => createShape("rect", { id }))];
+    const order = (ids: string[], move: Parameters<typeof reorder>[2]) => reorder(list, ids, move).map((node) => node.id).join(" ");
+    expect(order(["b"], "forward")).toBe("content a c b d");
+    expect(order(["b"], "backward")).toBe("content b a c d");
+    expect(order(["d"], "forward")).toBe("content a b c d");
+    expect(order(["a"], "backward")).toBe("content a b c d");
+    expect(order(["a", "b"], "forward")).toBe("content c a b d");
+    expect(order(["c", "d"], "backward")).toBe("content a c d b");
+    expect(order(["a", "c"], "front")).toBe("content b d a c");
+    expect(order(["b", "d"], "back")).toBe("content b d a c");
   });
 });

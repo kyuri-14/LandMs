@@ -185,10 +185,12 @@ export function simplifyOutline(points: Point[], tolerance: number): Point[] {
 
 /** Snap a single point (the corner of a box being drawn). */
 export function snapPoint(point: Point, targets: SnapTargets | null, threshold: number): { point: Point; guideX: number | null; guideY: number | null } {
-  if (!targets) return { point, guideX: null, guideY: null };
+  // Off the guides, whole pixels: distances then read as plain numbers.
+  const whole = { x: Math.round(point.x), y: Math.round(point.y) };
+  if (!targets) return { point: whole, guideX: null, guideY: null };
   const x = nearest([point.x], targets.x, threshold);
   const y = nearest([point.y], targets.y, threshold);
-  return { point: { x: x?.line ?? point.x, y: y?.line ?? point.y }, guideX: x?.line ?? null, guideY: y?.line ?? null };
+  return { point: { x: x?.line ?? whole.x, y: y?.line ?? whole.y }, guideX: x?.line ?? null, guideY: y?.line ?? null };
 }
 
 export function snapTargets(frame: { w: number; h: number }, others: Array<{ left: number; top: number; right: number; bottom: number }>): SnapTargets {
@@ -241,19 +243,3 @@ export function settlePlacement(place: Placement, w: number, h: number): Placeme
 }
 
 /** Align a child inside its free frame (uses the unrotated layout box). */
-export function alignPlacement(place: Placement, edge: "left" | "hcenter" | "right" | "top" | "vcenter" | "bottom"): Placement {
-  switch (edge) {
-    case "left":
-      return { ...place, x: 0 };
-    case "hcenter":
-      return { ...place, x: round(place.pw / 2 - place.w / 2) };
-    case "right":
-      return { ...place, x: round(place.pw - place.w) };
-    case "top":
-      return { ...place, y: 0 };
-    case "vcenter":
-      return { ...place, y: round(place.ph / 2 - place.h / 2) };
-    case "bottom":
-      return { ...place, y: round(place.ph - place.h) };
-  }
-}
