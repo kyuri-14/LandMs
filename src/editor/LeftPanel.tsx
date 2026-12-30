@@ -217,9 +217,11 @@ export function Library({ project, drag, target, onOpenTemplates, onDrawShape, o
 type LayersProps = {
   screen: Screen;
   /** Selected node (never the content of a waku: that belongs to it). */
-  selected: string | null;
+  selected: string[];
   drag: MutableRefObject<DragPayload | null>;
   onSelect: (id: string) => void;
+  /** Shift / Ctrl + click. */
+  onToggle: (id: string) => void;
   onToggleHidden: (id: string) => void;
   onRename: (id: string, name: string) => void;
   onDrop: (target: DropTarget, payload: DragPayload) => void;
@@ -227,14 +229,14 @@ type LayersProps = {
 
 type DropHint = { id: string; position: "before" | "after" | "inside" } | null;
 
-export function Layers({ screen, selected, drag, onSelect, onToggleHidden, onRename, onDrop }: LayersProps) {
+export function Layers({ screen, selected, drag, onSelect, onToggle, onToggleHidden, onRename, onDrop }: LayersProps) {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<string | null>(null);
   const [hint, setHint] = useState<DropHint>(null);
   const ancestors = useMemo(() => {
     const set = new Set<string>();
-    if (!selected) return set;
-    let location = findNode(screen.root, selected);
+    if (!selected.length) return set;
+    let location = findNode(screen.root, selected[0]);
     while (location?.parent) {
       set.add(location.parent.id);
       location = findNode(screen.root, location.parent.id);
@@ -273,10 +275,10 @@ export function Layers({ screen, selected, drag, onSelect, onToggleHidden, onRen
     return (
       <div key={node.id} className="layer-group">
         <div
-          className={`layer-row ${selected === node.id ? "selected" : ""} ${node.hidden ? "is-hidden" : ""} ${hintClass}`}
+          className={`layer-row ${selected.includes(node.id) ? "selected" : ""} ${node.hidden ? "is-hidden" : ""} ${hintClass}`}
           style={{ paddingLeft: 6 + depth * 14 }}
           draggable={!isRoot}
-          onClick={() => onSelect(node.id)}
+          onClick={(event) => (event.shiftKey || event.ctrlKey || event.metaKey ? onToggle(node.id) : onSelect(node.id))}
           onDoubleClick={() => setEditing(node.id)}
           onDragStart={(event) => {
             drag.current = { kind: "move", id: node.id };

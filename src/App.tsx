@@ -22,6 +22,7 @@ import {
   PenTool,
   Plus,
   Redo2,
+  Ruler,
   RefreshCw,
   Save,
   Settings2,
@@ -50,13 +51,14 @@ import { createShape } from "./core/shapes";
 import { layoutFromFrame, parseLayouts, splitSlot } from "./core/regions";
 import { createSampleProject, createSiteProject } from "./core/site";
 import { slotStarterModule, templateSlots, type LayoutTemplate as Template } from "./core/templates";
-import { cloneWithNewIds, countEmptySlots, findNode, insertNode, mapNode, mapSnapshot, moveNode, newId, pathTo, removeNode, removeSnapshotChild, updateRoot } from "./core/tree";
+import { cloneWithNewIds, countEmptySlots, findNode, flattenTree, insertNode, mapNode, mapSnapshot, moveNode, newId, pathTo, removeNode, removeSnapshotChild, updateRoot } from "./core/tree";
 import type { FolingModuleDef, FrameNode, LayoutNode, MaskKind, ModuleNode, Project, Screen, SlotSettings } from "./core/types";
 import {
   contentOf,
   createPageFrame,
   createWaku,
   fillWithModule,
+  innerNodes,
   innerSize,
   isWaku,
   nextWakuName,
@@ -71,18 +73,20 @@ import {
   withoutContent,
 } from "./core/waku";
 import { buildWeb, singleFileHtml, webFiles } from "./core/web";
+import { alignItems, distributeItems, spaceItems, union, type Item, type Shifts } from "./editor/arrange";
 import { Canvas, type CanvasHandle, type CreateRequest, type DragPayload, type DropTarget, type TextEdit, type Tool, type TransformCommit } from "./editor/Canvas";
 import { CodeDialog, FolingDialog, ScreenDialog, ScreenIcon, SettingsDialog, UpdateDialog, type CodeTab, type UpdateState } from "./editor/Dialogs";
+import type { AlignTarget, Arrangement } from "./editor/ArrangeSection";
 import { Inspector } from "./editor/Inspector";
 import { BookDialog, MaskPicker, NewProjectDialog, TemplateDialog, type NewProjectChoice } from "./editor/LayoutDialogs";
 import { Layers, Library } from "./editor/LeftPanel";
 import { naturalSize, rankModules } from "./editor/measure";
 import { setContent } from "./editor/moduleFields";
 import { Pages } from "./editor/Pages";
-import { fitNode, orderIndex, type FitOptions, type OrderMove } from "./editor/placementOps";
+import { fitNode, reorder, type FitOptions, type OrderMove } from "./editor/placementOps";
 import { Preview } from "./editor/Preview";
 import { useEditorStore } from "./editor/store";
-import { alignPlacement, placementFromBox } from "./editor/transform";
+import { boundsOf, placementFromBox } from "./editor/transform";
 import {
   appVersion,
   checkForUpdate,
@@ -101,6 +105,7 @@ import {
   type AvailableUpdate,
 } from "./platform";
 
+const GAPS_KEY = "landms:show-gaps";
 const LAYOUTS_KEY = "landms:layouts";
 const AUTOSAVE_KEY = "landms:autosave";
 const AUTO_UPDATE_KEY = "landms:auto-update";
@@ -183,12 +188,20 @@ function imageSize(src: string, max: number): Promise<{ w: number; h: number }> 
 
 export default function App() {
   const store = useEditorStore(loadInitialProject);
-  const { project, screen, selection, commit, select } = store;
+  const { project, screen, selection, commit, select, selectMany, undo } = store;
   const drag = useRef<DragPayload | null>(null);
   const canvasRef = useRef<CanvasHandle>(null);
   const [tool, setTool] = useState<Tool>("select");
   const [outline, setOutlineTool] = useState<MaskKind>("none");
   const [shapeMenu, setShapeMenu] = useState(false);
+  const [alignTo, setAlignTo] = useState<AlignTarget>("selection");
+  const [showGaps, setShowGaps] = useState(() => {
+    try {
+      return window.localStorage.getItem(GAPS_KEY) !== "off";
+    } catch {
+      return true;
+    }
+  });
   const [editRequest, setEditRequest] = useState<{ id: string; path: number[] | null } | null>(null);
   const [ownLayouts, setOwnLayouts] = useState<Template[]>(() => {
     try {
@@ -197,7 +210,7 @@ export default function App() {
       return [];
     }
   });
-  const clipboard = useRef<{ node: LayoutNode; defs: FolingModuleDef[] } | null>(null);
+  const clipboard = useRef<{ nodes: LayoutNode[]; defs: FolingModuleDef[] } | null>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
 
   const [panel, setPanel] = useState<"library" | "layers" | "pages">("library");
@@ -266,6 +279,13 @@ export default function App() {
   const pageIndex = project.screens.findIndex((item) => item.id === screen.id);
   /** What commands act on: content counts as its waku. */
   const activeId = ownerId(screen.root, selection.id);
+  /** Everything selected, the first (or key object) first. Only things with the same owner go together. */
+  const activeIds = useMemo((): string[] => {
+    const parent = activeId ? findNode(screen.root, activeId)?.parent : null;
+    if (!activeId) return [];
+    return [activeId, ...(selection.others ?? []).filter((id) => id !== activeId && !!parent && findNode(screen.root, id)?.parent?.id === parent.id)];
+  }, [activeId, screen.root, selection.others]);
+  const many = activeIds.length > 1;
   /** Pages from before 0.7 line their content up; they can be turned into waku. */
   const freePage = isFree(screen.root);
 
@@ -343,7 +363,7 @@ export default function App() {
     (name: string, target?: DropTarget) => {
       const def = moduleDefinition(project, name);
       if (!def) return showError(`モジュール「${name}」が見つかりません。`);
-      const id = target ? (target.fill || isWaku(findNode(screen.root, target.parentId)?.node) ? target.parentId : null) : activeId;
+      const id = target ? (target.fill || isWaku(findNode(screen.root, target.parentId)?.node) ? target.parentId : null) : many ? null : activeId;
       const waku = id ? findNode(screen.root, id)?.node : null;
       if (isWaku(waku)) {
         const { w, h } = innerSize(waku);
@@ -361,7 +381,7 @@ export default function App() {
       const inside = (value: number, room: number) => Math.round(Math.max(0, Math.min(room, value)));
       addWaku(screen.root.id, page, { x: inside(point.x - size.w / 2, page.w - size.w), y: inside(point.y - size.h / 2, page.h - size.h), ...size }, { shape: "none", radius: 0 }, (empty) => fillWithModule(empty, def), [def]);
     },
-    [activeId, addWaku, commit, defaultTarget, freePage, insertAt, placeModule, project, screen, showError],
+    [activeId, addWaku, commit, defaultTarget, freePage, insertAt, many, placeModule, project, screen, showError],
   );
 
   const clearContent = useCallback((wakuId: string) => updateNode(wakuId, (node) => (isWaku(node) ? withoutContent(node) : node)), [updateNode]);
@@ -372,8 +392,19 @@ export default function App() {
     if (!canvas?.measureFrame(screen.root.id)) return showError("ページを測れませんでした。もう一度お試しください。");
     const converted = pageToWaku(screen, canvas.measureFrame);
     commit((current) => ({ ...current, screens: current.screens.map((item) => (item.id === screen.id ? converted : item)) }), { select: { id: null, path: null } });
-    showToast("このページを枠に変えました。「元に戻す」で取り消せます。");
-  }, [commit, screen, showError, showToast]);
+    showToast("以前の作り方のページだったので、見た目を保って枠に変えました。「元に戻す」（Ctrl+Z）で取り消せます。", "info", { label: "元に戻す", run: undo });
+  }, [commit, screen, showError, showToast, undo]);
+
+  // Older pages become waku as soon as they are shown. Undoing it is respected: each page is tried once.
+  const converted = useRef(new Set<string>());
+  useEffect(() => {
+    if (freePage || mode !== "design" || converted.current.has(screen.id)) return;
+    const timer = window.setTimeout(() => {
+      converted.current.add(screen.id);
+      convertPage();
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [convertPage, freePage, mode, screen.id]);
 
   const cannotDraw = useCallback(() => {
     setTool("select");
@@ -593,35 +624,124 @@ export default function App() {
     [commit, screen.id],
   );
 
-  const reorderSelected = useCallback(
-    (move: OrderMove) => {
-      const location = activeId ? findNode(screen.root, activeId) : null;
-      if (!activeId || !location?.parent) return;
-      const behind = contentOf(location.parent) ? 1 : 0;
-      const index = orderIndex(location.index - behind, location.parent.children.length - behind, move);
-      if (index === null) return;
-      const parentId = location.parent.id;
-      commit((current) => updateRoot(current, screen.id, (root) => moveNode(root, activeId, parentId, index + behind)));
-    },
-    [activeId, commit, screen.id, screen.root],
+  /** Change several nodes in one step. */
+  const updateMany = useCallback(
+    (ids: string[], change: (node: LayoutNode) => LayoutNode, key?: string) => commit((current) => updateRoot(current, screen.id, (root) => ids.reduce((tree, id) => mapNode(tree, id, change), root)), { key }),
+    [commit, screen.id],
   );
 
-  const alignSelected = useCallback(
-    (edge: Parameters<typeof alignPlacement>[1]) => {
-      if (activeId) updateNode(activeId, (current) => (current.place ? { ...current, place: alignPlacement(current.place, edge) } : current));
+  const reorderSelected = useCallback(
+    (move: OrderMove) => {
+      const parent = activeId ? findNode(screen.root, activeId)?.parent : null;
+      if (parent) updateNode(parent.id, (node) => (node.kind === "frame" ? { ...node, children: reorder(node.children, activeIds, move) } : node));
     },
-    [activeId, updateNode],
+    [activeId, activeIds, screen.root, updateNode],
+  );
+
+  // ---------- selecting several things ----------
+
+  const toggleSelect = useCallback(
+    (id: string) => {
+      if (!activeId || activeId === screen.root.id || id === screen.root.id) return select(id);
+      if (activeIds.includes(id)) return selectMany(activeIds.filter((item) => item !== id));
+      // Things in different waku: take the ones around them that lie side by side.
+      const here = pathTo(screen.root, activeId);
+      const there = pathTo(screen.root, id);
+      const split = here.findIndex((step, index) => step !== there[index]);
+      if (split < 0 || split >= there.length) return select(id);
+      if (split === here.length - 1) return selectMany([...activeIds.filter((item) => item !== there[split]), there[split]]);
+      selectMany([here[split], there[split]]);
+    },
+    [activeId, activeIds, screen.root, select, selectMany],
+  );
+
+  const selectArea = useCallback(
+    (ids: string[], add: boolean) => {
+      const onPage = add && activeId && findNode(screen.root, activeId)?.parent?.id === screen.root.id ? activeIds : [];
+      selectMany([...new Set([...onPage, ...ids])]);
+    },
+    [activeId, activeIds, screen.root, selectMany],
+  );
+
+  const selectAll = useCallback(() => {
+    const parent = (activeId && findNode(screen.root, activeId)?.parent) || screen.root;
+    selectMany(innerNodes(parent).filter((node) => !node.hidden).map((node) => node.id));
+  }, [activeId, screen.root, selectMany]);
+
+  /** A second click on the key object makes it an ordinary member again, like in Illustrator. */
+  const pickKeyObject = useCallback((id: string) => selectMany([id, ...activeIds.filter((item) => item !== id)], !(selection.key && id === activeId)), [activeId, activeIds, selectMany, selection.key]);
+
+  const moveMany = useCallback(
+    ({ parentId, frame, boxes }: Parameters<React.ComponentProps<typeof Canvas>["onMoveMany"]>[0]) => {
+      const parent = findNode(screen.root, parentId)?.node;
+      if (parent?.kind !== "frame") return;
+      const stays = boxes.every(({ id }) => parent.children.some((child) => child.id === id));
+      // Keep what is in front in front, also in the new owner.
+      const order = new Map(flattenTree(screen.root).map((row, index) => [row.node.id, index]));
+      const sorted = [...boxes].sort((a, b) => order.get(a.id)! - order.get(b.id)!);
+      commit((current) =>
+        updateRoot(current, screen.id, (root) =>
+          sorted.reduce((tree, { id, box }) => {
+            const moved = stays ? tree : moveNode(tree, id, parentId, Number.MAX_SAFE_INTEGER);
+            return mapNode(moved, id, (node) => (stays ? { ...node, place: placementFromBox({ ...box, rotation: node.place?.rotation ?? 0 }, frame, node.place) } : settleIn(node, parentId === root.id, frame, box)));
+          }, root),
+        ),
+      );
+    },
+    [commit, screen.id, screen.root],
+  );
+
+  // ---------- lining up ----------
+
+  /** One thing lines up with its page or waku; several with each other unless asked otherwise. */
+  const alignTarget: AlignTarget = !many ? "frame" : alignTo === "frame" ? "frame" : selection.key ? "key" : "selection";
+
+  const chooseAlignTarget = (target: AlignTarget) => {
+    setAlignTo(target);
+    if (many) selectMany(activeIds, target === "key");
+  };
+
+  const arrange = useCallback(
+    (action: Arrangement) => {
+      const parent = activeId ? findNode(screen.root, activeId)?.parent : null;
+      const measured = parent && canvasRef.current?.measureFrame(parent.id);
+      if (!parent || !measured) return;
+      const items = activeIds.flatMap((id): Item[] => {
+        const box = measured.children[id];
+        const place = findNode(screen.root, id)?.node.place;
+        if (!box || !place) return [];
+        // The browser draws on a fine grid: use the exact numbers unless the size really differs (text that was edited).
+        const exact = (["x", "y", "w", "h"] as const).every((key) => Math.abs(box[key] - place[key]) < 1);
+        return [{ id, bounds: boundsOf(exact ? { ...box, x: place.x, y: place.y, w: place.w, h: place.h } : box) }];
+      });
+      if (!items.length) return;
+      const frame = { left: 0, top: 0, right: measured.frame.w, bottom: measured.frame.h };
+      const within = alignTarget === "frame" ? frame : null;
+      const key = selection.key ? activeId! : undefined;
+      let shifts: Shifts;
+      if (action.type === "align") {
+        const to = within ?? (key ? items.find((item) => item.id === key)?.bounds : null) ?? union(items.map((item) => item.bounds));
+        shifts = alignItems(items, action.edge, to);
+      } else if (action.type === "distribute") shifts = distributeItems(items, action.edge, within);
+      else shifts = spaceItems(items, action.axis, { gap: action.gap, within, key });
+      const round = (value: number) => Math.round(value * 100) / 100;
+      updateMany(items.map((item) => item.id), (node) => {
+        const by = shifts[node.id];
+        return by && node.place && (by.dx || by.dy) ? { ...node, place: { ...node.place, x: round(node.place.x + by.dx), y: round(node.place.y + by.dy) } } : node;
+      });
+    },
+    [activeId, activeIds, alignTarget, screen.root, selection.key, updateMany],
   );
 
   /** Arrow keys: move by 1 px (10 px with Shift). */
   const nudgeSelected = useCallback(
     (dx: number, dy: number) => {
-      const node = activeId ? findNode(screen.root, activeId)?.node : null;
-      if (!activeId || !node?.place) return false;
-      updateNode(activeId, (current) => (current.place ? { ...current, place: { ...current.place, x: current.place.x + dx, y: current.place.y + dy } } : current), `nudge-${activeId}`);
+      const ids = activeIds.filter((id) => findNode(screen.root, id)?.node.place);
+      if (!ids.length) return false;
+      updateMany(ids, (current) => (current.place ? { ...current, place: { ...current.place, x: current.place.x + dx, y: current.place.y + dy } } : current), `nudge-${ids.join()}`);
       return true;
     },
-    [activeId, screen.root, updateNode],
+    [activeIds, screen.root, updateMany],
   );
 
   const deleteSelected = useCallback(() => {
@@ -634,24 +754,36 @@ export default function App() {
     }
     const parent = findNode(screen.root, activeId)?.parent;
     if (!parent) return;
-    commit((current) => updateRoot(current, screen.id, (root) => removeNode(root, activeId)), { select: { id: parent.id === screen.root.id ? null : parent.id, path: null } });
-  }, [activeId, commit, screen.id, screen.root, selection]);
+    commit((current) => updateRoot(current, screen.id, (root) => activeIds.reduce(removeNode, root)), { select: { id: parent.id === screen.root.id ? null : parent.id, path: null } });
+  }, [activeId, activeIds, commit, screen.id, screen.root, selection]);
 
-  /** Add a copy next to where the original is; it may lie on top of it. */
-  const addCopy = useCallback(
-    (source: LayoutNode, parent: FrameNode, index: number, defs: FolingModuleDef[] = []) => {
-      const copy = cloneWithNewIds(source);
-      const place = copy.place && isFree(parent) ? { ...copy.place, x: copy.place.x + 16, y: copy.place.y + 16 } : undefined;
-      const node = place ? settleIn(copy, parent.id === screen.root.id, parent.id === screen.root.id ? { w: screen.canvasWidth, h: parent.height.value } : innerSize(parent), place) : fitNode(copy, parent, { frame: isFree(parent) ? frameSizeOf(parent.id) : undefined });
-      commit((current) => updateRoot(defs.reduce(withModule, current), screen.id, (root) => insertNode(root, parent.id, index, node)), { select: { id: node.id, path: null } });
+  /** Add copies next to where the originals are; they may lie on top of them. */
+  const addCopies = useCallback(
+    (sources: LayoutNode[], parent: FrameNode, index: number, defs: FolingModuleDef[] = []) => {
+      const onPage = parent.id === screen.root.id;
+      const nodes = sources.map((source) => {
+        const copy = cloneWithNewIds(source);
+        const place = copy.place && isFree(parent) ? { ...copy.place, x: copy.place.x + 16, y: copy.place.y + 16 } : undefined;
+        return place ? settleIn(copy, onPage, onPage ? { w: screen.canvasWidth, h: parent.height.value } : innerSize(parent), place) : fitNode(copy, parent, { frame: isFree(parent) ? frameSizeOf(parent.id) : undefined });
+      });
+      commit((current) => updateRoot(defs.reduce(withModule, current), screen.id, (root) => nodes.reduce<FrameNode>((tree, node, step) => insertNode(tree, parent.id, index + step, node), root)));
+      selectMany(nodes.map((node) => node.id));
     },
-    [commit, frameSizeOf, screen],
+    [commit, frameSizeOf, screen, selectMany],
   );
 
+  /** The selected nodes from back to front, and where they are. */
+  const selectedNodes = useCallback(() => {
+    const parent = activeId ? findNode(screen.root, activeId)?.parent : null;
+    if (!parent) return null;
+    const nodes = parent.children.filter((child) => activeIds.includes(child.id));
+    return { parent, nodes, after: parent.children.indexOf(nodes[nodes.length - 1]) + 1 };
+  }, [activeId, activeIds, screen.root]);
+
   const duplicateSelected = useCallback(() => {
-    const location = activeId ? findNode(screen.root, activeId) : null;
-    if (location?.parent) addCopy({ ...location.node, name: `${location.node.name} のコピー` }, location.parent, location.index + 1);
-  }, [activeId, addCopy, screen.root]);
+    const found = selectedNodes();
+    if (found) addCopies(found.nodes.map((node) => ({ ...node, name: `${node.name} のコピー` })), found.parent, found.after);
+  }, [addCopies, selectedNodes]);
 
   const usedDefs = useCallback(
     (node: LayoutNode): FolingModuleDef[] => {
@@ -669,21 +801,21 @@ export default function App() {
   );
 
   const copySelected = useCallback(() => {
-    const location = activeId ? findNode(screen.root, activeId) : null;
-    if (!location || location.node.id === screen.root.id) return false;
-    clipboard.current = { node: location.node, defs: usedDefs(location.node) };
-    showToast(`「${location.node.name}」をコピーしました。他の画面にも貼り付けられます。`);
+    const found = selectedNodes();
+    if (!found) return false;
+    clipboard.current = { nodes: found.nodes, defs: found.nodes.flatMap(usedDefs) };
+    showToast(`${found.nodes.length > 1 ? `${found.nodes.length} 個` : `「${found.nodes[0].name}」`}をコピーしました。他の画面にも貼り付けられます。`);
     return true;
-  }, [activeId, screen.root, showToast, usedDefs]);
+  }, [selectedNodes, showToast, usedDefs]);
 
-  /** Paste beside the selected waku (same owner), else onto the page. */
+  /** Paste beside the selection (same owner), else onto the page. */
   const paste = useCallback(() => {
     const entry = clipboard.current;
     if (!entry) return;
-    const location = activeId ? findNode(screen.root, activeId) : null;
-    const parent = location?.parent ?? screen.root;
-    addCopy(entry.node, parent, location?.parent ? location.index + 1 : parent.children.length, entry.defs);
-  }, [activeId, addCopy, screen.root]);
+    const found = selectedNodes();
+    const parent = found?.parent ?? screen.root;
+    addCopies(entry.nodes, parent, found?.after ?? parent.children.length, entry.defs);
+  }, [addCopies, screen.root, selectedNodes]);
 
   const selectParent = useCallback(() => {
     if (selection.path) return select(activeId, null);
@@ -816,6 +948,7 @@ export default function App() {
     try {
       const file = await openProjectFile();
       if (!file) return;
+      converted.current.clear();
       store.load(unifyProject(parseProject(file.text)), file.path);
       showToast(`「${file.path ?? "プロジェクト"}」を開きました。`);
     } catch (error) {
@@ -960,6 +1093,17 @@ export default function App() {
 
   // ---------- keyboard ----------
 
+  const toggleGaps = useCallback(() => {
+    setShowGaps((value) => {
+      try {
+        window.localStorage.setItem(GAPS_KEY, value ? "off" : "on");
+      } catch {
+        // ignore
+      }
+      return !value;
+    });
+  }, []);
+
   const pickTool = useCallback(
     (next: Tool, shape: MaskKind = "none") => {
       setShapeMenu(false);
@@ -993,6 +1137,9 @@ export default function App() {
       } else if (mod && key === "d") {
         event.preventDefault();
         duplicateSelected();
+      } else if (mod && key === "a" && mode === "design") {
+        event.preventDefault();
+        selectAll();
       } else if (mod && key === "c") {
         if (copySelected()) event.preventDefault();
       } else if (mod && key === "v") {
@@ -1031,6 +1178,8 @@ export default function App() {
       } else if (key === "escape") {
         if (tool !== "select") setTool("select");
         else selectParent();
+      } else if (key === "d" && !mod && !event.altKey && !event.shiftKey) {
+        toggleGaps();
       } else if (key === "p" && !mod && !event.altKey && event.shiftKey) {
         setMode((value) => (value === "design" ? "preview" : "design"));
       } else if (!mod && !event.altKey && !event.shiftKey && mode === "design") {
@@ -1040,7 +1189,7 @@ export default function App() {
         pickTool(entry.tool, entry.outline);
       }
     },
-    [changeZoom, copySelected, deleteSelected, duplicateSelected, fitZoom, mode, nudgeSelected, open, paste, pickTool, reorderSelected, save, selectParent, store, tool],
+    [changeZoom, copySelected, deleteSelected, duplicateSelected, fitZoom, mode, nudgeSelected, open, paste, pickTool, reorderSelected, save, selectAll, selectParent, store, toggleGaps, tool],
   );
 
   useEffect(() => {
@@ -1154,7 +1303,7 @@ export default function App() {
             ) : panel !== "layers" ? (
               <Library
                 onOpenTemplates={openTemplates}
-                target={isWaku(activeNode) ? activeNode.name : null}
+                target={!many && isWaku(activeNode) ? activeNode.name : null}
                 onDrawShape={(shape) => pickTool("waku", shape)}
                 project={project}
                 drag={drag}
@@ -1165,7 +1314,8 @@ export default function App() {
             ) : (
               <Layers
                 screen={screen}
-                selected={activeId}
+                selected={activeIds}
+                onToggle={toggleSelect}
                 drag={drag}
                 onSelect={(id) => select(id)}
                 onToggleHidden={(id) => updateNode(id, (node) => ({ ...node, hidden: !node.hidden }))}
@@ -1259,6 +1409,11 @@ export default function App() {
                 onCannotDraw={cannotDraw}
                 editRequest={editRequest}
                 onEditRequestHandled={() => setEditRequest(null)}
+                showGaps={showGaps}
+                onToggleSelect={toggleSelect}
+                onSelectMany={selectArea}
+                onKeyObject={pickKeyObject}
+                onMoveMany={moveMany}
                 onSelect={(id, path) => select(id, path ?? null)}
                 onDrop={handleDrop}
                 onCreate={(request) => void handleCreate(request)}
@@ -1298,6 +1453,10 @@ export default function App() {
               </div>
             )}
             <div className="zoom-control">
+              <button className={`gap-toggle ${showGaps ? "active" : ""}`} onClick={toggleGaps} aria-pressed={showGaps} title="選んだものから隣や端までの距離を表示（D）。Alt を押しながらほかの枠を指すと、その枠までの距離を測れます">
+                <Ruler size={14} />
+                距離
+              </button>
               <button onClick={() => changeZoom(-0.1)} title="縮小（Ctrl+-）">
                 <ZoomOut size={14} />
               </button>
@@ -1334,7 +1493,10 @@ export default function App() {
             onError={showError}
             onPageSize={(w, h) => commit((current) => (current.book ? resizePages(current, w, h) : { ...current, screens: current.screens.map((item) => (item.id === screen.id ? setPageSize(item, w, h) : item)) }), { key: "page-size" })}
             onReorder={reorderSelected}
-            onAlign={alignSelected}
+            selectedIds={activeIds}
+            alignTarget={alignTarget}
+            onAlignTarget={chooseAlignTarget}
+            onArrange={arrange}
             onPlaceModule={placeModule}
             onClearContent={clearContent}
             onOpenTemplates={openTemplates}

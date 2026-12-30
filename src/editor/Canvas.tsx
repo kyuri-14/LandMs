@@ -25,6 +25,7 @@ import { findNode, isDescendant, pathTo, snapshotAt } from "../core/tree";
 import type { AxisSize, FrameNode, LayoutNode, MaskKind, Placement, Project, Screen } from "../core/types";
 import { contentOf, isWaku, ownerId } from "../core/waku";
 import { assetResolver, renderWeb } from "../core/web";
+import { gapsAround, gapsBetween, union, type Bounds, type Gap } from "./arrange";
 import type { Selection } from "./store";
 import {
   boundsOf,
@@ -109,7 +110,16 @@ type Props = {
   /** Start editing this text once it is on the canvas (e.g. right after the text tool created it). */
   editRequest: { id: string; path: number[] | null } | null;
   onEditRequestHandled: () => void;
+  /** Show the distances around the selection. */
+  showGaps: boolean;
   onSelect: (id: string | null, path?: number[] | null) => void;
+  /** Shift + click. */
+  onToggleSelect: (id: string) => void;
+  /** Dragged a box around several things. */
+  onSelectMany: (ids: string[], add: boolean) => void;
+  /** A click on one of several selected things makes it the key object. */
+  onKeyObject: (id: string) => void;
+  onMoveMany: (move: { parentId: string; frame: { w: number; h: number }; boxes: Array<{ id: string; box: Box }> }) => void;
   onDrop: (target: DropTarget, payload: DragPayload) => void;
   onCreate: (request: CreateRequest) => void;
   onTransform: (commit: TransformCommit) => void;
@@ -166,6 +176,18 @@ html[data-lm-tool="text"] * { cursor: text !important; }
   font: 600 calc(11px / var(--lm-zoom, 1))/1.4 system-ui, sans-serif; white-space: nowrap; }
 #__lm_overlay .label { transform: translateY(-100%); border-radius: 3px 3px 0 0; }
 #__lm_overlay .label.below { transform: none; border-radius: 0 0 3px 3px; }
+#__lm_overlay .extras { left: 0; top: 0; width: 0; height: 0; }
+#__lm_overlay .member { outline: calc(1.5px / var(--lm-zoom, 1)) solid #5268ff; }
+#__lm_overlay .member.key { outline-width: calc(3.5px / var(--lm-zoom, 1)); }
+#__lm_overlay .gap { background: #e0218a; }
+#__lm_overlay .gap-x { height: calc(1px / var(--lm-zoom, 1)) !important; }
+#__lm_overlay .gap-y { width: calc(1px / var(--lm-zoom, 1)) !important; }
+#__lm_overlay .gap::before, #__lm_overlay .gap::after { content: ""; position: absolute; background: #e0218a; }
+#__lm_overlay .gap-x::before, #__lm_overlay .gap-x::after { top: calc(-3px / var(--lm-zoom, 1)); width: calc(1px / var(--lm-zoom, 1)); height: calc(7px / var(--lm-zoom, 1)); }
+#__lm_overlay .gap-x::before { left: 0; } #__lm_overlay .gap-x::after { right: 0; }
+#__lm_overlay .gap-y::before, #__lm_overlay .gap-y::after { left: calc(-3px / var(--lm-zoom, 1)); height: calc(1px / var(--lm-zoom, 1)); width: calc(7px / var(--lm-zoom, 1)); }
+#__lm_overlay .gap-y::before { top: 0; } #__lm_overlay .gap-y::after { bottom: 0; }
+#__lm_overlay .gap-label span { position: absolute; transform: translate(-50%, -50%); padding: 0 .4em; border-radius: 3px; background: #e0218a; color: #fff; font: 600 calc(10.5px / var(--lm-zoom, 1))/1.5 system-ui, sans-serif; white-space: nowrap; }
 #__lm_overlay .measure { border-radius: 3px; background: #17201d; transform: translate(-50%, 0); }
 #__lm_drag_image { position: fixed; top: -100px; left: -100px; padding: 4px 9px; border-radius: 4px; background: #5268ff; color: #fff;
   font: 600 12px system-ui, sans-serif; }
@@ -176,7 +198,7 @@ const OVERLAY_HTML =
   '<div class="guide-x"></div><div class="guide-y"></div>' +
   '<div class="box"><div class="stem"></div>' +
   (["nw", "n", "ne", "e", "se", "s", "sw", "w"] as Handle[]).map((handle) => `<div class="h" data-handle="${handle}"></div>`).join("") +
-  '<div class="h rot" data-handle="rot"></div></div><div class="label"></div><div class="measure"></div>';
+  '<div class="h rot" data-handle="rot"></div></div><div class="label"></div><div class="extras"></div><div class="measure"></div>';
 
 const HANDLE_POSITION: Record<Handle, [string, string]> = {
   nw: ["0", "0"],
@@ -213,6 +235,13 @@ function nodeElement(doc: Document, id: string): HTMLElement | null {
   return doc.querySelector<HTMLElement>(`[data-lm-node="${CSS.escape(id)}"]`);
 }
 
+/** Around everything a drag moves, when the thing under the pointer is at `box`. */
+function groupBounds(move: Extract<Interaction, { kind: "move" }>, box: Box) {
+  const dx = box.x - move.start.x;
+  const dy = box.y - move.start.y;
+  return union([boundsOf(box), ...move.group.map(({ start }) => boundsOf({ ...start, x: start.x + dx, y: start.y + dy }))]);
+}
+
 /** A frame's padding box (where absolutely placed children are measured from), in document coordinates. */
 function frameGeometry(element: HTMLElement): { x: number; y: number; w: number; h: number } {
   const rect = rectOf(element);
@@ -229,6 +258,14 @@ function layoutBox(element: HTMLElement, frame: { x: number; y: number }, rotati
   return { x: cx - w / 2, y: cy - h / 2, w, h, rotation };
 }
 
+/** Where a drag starts. The browser draws on a fine grid, so the stored numbers are used when they agree with it. */
+function startBox(element: HTMLElement, frame: { x: number; y: number }, node: LayoutNode | undefined): Box {
+  const drawn = layoutBox(element, frame, rotationOf(node));
+  const place = node?.place;
+  const exact = !!place && (["x", "y", "w", "h"] as const).every((key) => Math.abs(drawn[key] - place[key]) < 1);
+  return exact ? { x: place.x, y: place.y, w: place.w, h: place.h, rotation: drawn.rotation } : drawn;
+}
+
 function rotationOf(node: LayoutNode | undefined): number {
   return node?.place?.rotation ?? 0;
 }
@@ -240,10 +277,10 @@ function parentFrameElement(element: HTMLElement): HTMLElement | null {
 type Holder = { frame: FrameNode; element: HTMLElement; depth: number };
 
 /** Free frames that can take what is drawn or moved: visible, not turned, and not part of `exclude`. */
-function holders(doc: Document, root: FrameNode, exclude?: string): Holder[] {
+function holders(doc: Document, root: FrameNode, exclude: string[] = []): Holder[] {
   const list: Holder[] = [];
   const visit = (frame: FrameNode, depth: number) => {
-    if (frame.id === exclude || frame.hidden || frame.place?.rotation || frame.place?.flipX || frame.place?.flipY) return;
+    if (exclude.includes(frame.id) || frame.hidden || frame.place?.rotation || frame.place?.flipX || frame.place?.flipY) return;
     if (isFree(frame)) {
       const element = nodeElement(doc, frame.id);
       if (element) list.push({ frame, element, depth });
@@ -400,7 +437,10 @@ type Interaction =
       targets: SnapTargets;
       moved: boolean;
       last: Box;
+      /** Selected things that move along. */
+      group: Array<{ id: string; element: HTMLElement; start: Box }>;
     }
+  | { kind: "marquee"; start: Point; current: Point; add: boolean }
   | {
       kind: "resize";
       id: string;
@@ -431,6 +471,8 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
   /** What was selected when the button went down. */
   const pressedRef = useRef<string | null>(null);
   const penRef = useRef<Point[]>([]);
+  /** Alt is held: measure to what is under the pointer. */
+  const altRef = useRef(false);
   const latest = useRef(props);
   latest.current = props;
 
@@ -447,6 +489,55 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
   };
 
   // ---------- overlays ----------
+
+  /** Outlines of everything that is selected together, and the distances. */
+  const drawExtras = (doc: Document, overlay: HTMLElement, selectedId: string | null, turned: boolean) => {
+    const target = overlay.querySelector<HTMLDivElement>(".extras")!;
+    const { selection: current, showGaps, zoom: z } = latest.current;
+    const interaction = interactionRef.current;
+    const parts: string[] = [];
+    const box = (kind: string, left: number, top: number, width: number, height: number, text = "") =>
+      parts.push(`<div class="${kind}" style="left:${left}px;top:${top}px;width:${Math.max(0, width)}px;height:${Math.max(0, height)}px">${text}</div>`);
+    const element = selectedId ? nodeElement(doc, selectedId) : null;
+    const others = selectedId ? (current.others ?? []).map((id) => nodeElement(doc, id)).filter((item): item is HTMLElement => !!item) : [];
+    if (element && !editingRef.current) {
+      const toBounds = (rect: Rect): Bounds => ({ left: rect.left, top: rect.top, right: rect.left + rect.width, bottom: rect.top + rect.height });
+      const selected = [element, ...others];
+      const rects = selected.map((item) => toBounds(rectOf(item)));
+      if (others.length) rects.forEach((rect, index) => box(index === 0 && current.key ? "member key" : "member", rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top));
+
+      const gaps: Gap[] = [];
+      const parentEl = parentFrameElement(element);
+      const still = !interaction || interaction.kind === "move" || interaction.kind === "resize";
+      const free = element.hasAttribute("data-lm-free") && parentEl && !turned;
+      const hovered = altRef.current && !interaction && hoverRef.current && !selected.some((item) => item.dataset.lmNode === hoverRef.current) ? nodeElement(doc, hoverRef.current) : null;
+      const all = union(rects);
+      if (hovered) gaps.push(...gapsBetween(all, toBounds(rectOf(hovered))));
+      else if (still && free && (showGaps || altRef.current)) {
+        const frame = frameGeometry(parentEl);
+        const neighbours = childBounds(parentEl, { x: 0, y: 0 }, selected);
+        gaps.push(...gapsAround(all, neighbours, { left: frame.x, top: frame.y, right: frame.x + frame.w, bottom: frame.y + frame.h }));
+        // Between the selected things: every space once.
+        if (others.length) rects.forEach((rect, index) => gaps.push(...gapsAround(rect, rects.filter((_, i) => i !== index), null).filter((gap) => (gap.axis === "x" ? gap.from >= rect.right - 0.5 : gap.from >= rect.bottom - 0.5))));
+      }
+      for (const gap of gaps) {
+        const length = gap.to - gap.from;
+        const text = String(Math.round(length * 10) / 10);
+        const middle = (gap.from + gap.to) / 2;
+        if (gap.axis === "x") {
+          box("gap gap-x", gap.from, gap.across, length, 0);
+          box("gap-label", middle, gap.across, 0, 0, `<span>${text}</span>`);
+        } else {
+          box("gap gap-y", gap.across, gap.from, 0, length);
+          box("gap-label", gap.across, middle, 0, 0, `<span>${text}</span>`);
+        }
+      }
+    }
+    target.style.display = "block";
+    target.style.setProperty("--px", `${1 / z}px`);
+    const html = parts.join("");
+    if (target.innerHTML !== html) target.innerHTML = html;
+  };
 
   const overlays = useCallback(() => {
     const doc = iframeRef.current?.contentDocument;
@@ -485,7 +576,7 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
       box.style.height = `${geometry.h}px`;
       box.style.transform = geometry.rotation ? `rotate(${geometry.rotation}deg)` : "none";
       const node = location.node;
-      const handles: Array<Handle | "rot"> = turned
+      const handles: Array<Handle | "rot"> = turned || current.others?.length
         ? []
         : free
           ? node.kind === "shape" && node.shape === "line"
@@ -517,6 +608,7 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
 
     const inner = current.id && current.path?.length ? doc.querySelector(`[data-lm-el="${CSS.escape(`${current.id}:${current.path.join(".")}`)}"]`) : null;
     place(get("element"), inner && !interaction ? rectOf(inner) : null);
+    drawExtras(doc, overlay, selectedId, turned);
     const hoverId = hoverRef.current;
     const hovered = hoverId && hoverId !== owner && !interaction ? nodeElement(doc, hoverId) : null;
     const hoverBox = get("hover");
@@ -577,11 +669,11 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
     element.style.transform = transforms.join(" ") || "none";
   };
 
-  const siblingBounds = (element: HTMLElement, frame: { x: number; y: number }) => (element.parentElement ? childBounds(element.parentElement, frame, element) : []);
+  const siblingBounds = (element: HTMLElement, frame: { x: number; y: number }) => (element.parentElement ? childBounds(element.parentElement, frame, [element]) : []);
 
-  const childBounds = (parent: HTMLElement, frame: { x: number; y: number }, element: HTMLElement | null) => {
+  const childBounds = (parent: HTMLElement, frame: { x: number; y: number }, exclude: HTMLElement[]) => {
     return Array.from(parent.children)
-      .filter((child): child is HTMLElement => child !== element && child instanceof (parent.ownerDocument.defaultView as typeof window).HTMLElement && child.hasAttribute("data-lm-node"))
+      .filter((child): child is HTMLElement => !exclude.includes(child as HTMLElement) && child instanceof (parent.ownerDocument.defaultView as typeof window).HTMLElement && child.hasAttribute("data-lm-node"))
       .map((child) => {
         const r = rectOf(child);
         return { left: r.left - frame.x, top: r.top - frame.y, right: r.left + r.width - frame.x, bottom: r.top + r.height - frame.y };
@@ -673,8 +765,9 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
     };
     const pointerIn = (event: PointerEvent | MouseEvent, frame: { x: number; y: number }): Point => ({ x: event.clientX - frame.x, y: event.clientY - frame.y });
 
-    const docRect = (frame: { x: number; y: number }, box: Box): Rect => {
-      const bounds = boundsOf(box);
+    /** A box as a rectangle on the page; with a move, everything that moves along included. */
+    const docRect = (frame: { x: number; y: number }, box: Box, move?: Extract<Interaction, { kind: "move" }>): Rect => {
+      const bounds = move ? groupBounds(move, box) : boundsOf(box);
       return { left: frame.x + bounds.left, top: frame.y + bounds.top, width: bounds.right - bounds.left, height: bounds.bottom - bounds.top };
     };
 
@@ -778,7 +871,7 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
           if (!under) return latest.current.onCannotDraw();
           const frame = frameGeometry(under.element);
           // Drawn boxes line up with the frame and with what is already there; text and lines go where the pointer is.
-          const targets = activeTool !== "text" && activeTool !== "line" ? snapTargets(frame, childBounds(under.element, frame, null)) : null;
+          const targets = activeTool !== "text" && activeTool !== "line" ? snapTargets(frame, childBounds(under.element, frame, [])) : null;
           const start = snapPoint(pointerIn(event, frame), event.ctrlKey || event.metaKey ? null : targets, 6 / z).point;
           interactionRef.current = { kind: "draw", tool: activeTool, frame, start, current: start, shift: event.shiftKey, alt: event.altKey, targets };
           (target as Element).setPointerCapture?.(event.pointerId);
@@ -788,6 +881,7 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
 
         const handleEl = target.closest<HTMLElement>("[data-handle]");
         const selectedId = ownerId(root, latest.current.selection.id);
+        const together = selectedId ? [selectedId, ...(latest.current.selection.others ?? [])] : [];
         pressedRef.current = selectedId;
         if (handleEl && selectedId) {
           event.preventDefault();
@@ -801,7 +895,7 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
             const frameEl = parentFrameElement(element);
             if (!frameEl) return;
             const frame = frameGeometry(frameEl);
-            const start = layoutBox(element, frame, rotationOf(location.node));
+            const start = startBox(element, frame, location.node);
             const pointer = pointerIn(event, frame);
             element.style.pointerEvents = "none";
             if (handle === "rot") interactionRef.current = { kind: "rotate", id: selectedId, element, frame, start, pointer, last: start };
@@ -839,8 +933,23 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
         const nodeEl = target.closest<HTMLElement>("[data-lm-node]");
         if (!nodeEl) return;
         const pressed = handledId(nodeEl.dataset.lmNode!);
+        if (event.shiftKey) {
+          event.preventDefault();
+          suppressClickRef.current = true;
+          if (pressed !== root.id) return latest.current.onToggleSelect(pressed);
+        }
+        if (pressed === root.id && isFree(root)) {
+          // Empty page: drag a box around things to select them.
+          event.preventDefault();
+          const point = { x: event.clientX, y: event.clientY };
+          interactionRef.current = { kind: "marquee", start: point, current: point, add: event.shiftKey };
+          target.setPointerCapture?.(event.pointerId);
+          return;
+        }
         let moveId: string | null = null;
-        if (selectedId && !turnedAround(root, selectedId) && selectedId !== root.id && isFreeChild(selectedId) && nodeElement(doc, selectedId)?.contains(target)) moveId = selectedId;
+        const member = together.length > 1 ? together.find((id) => nodeElement(doc, id)?.contains(target)) : undefined;
+        if (member) moveId = member;
+        else if (selectedId && !turnedAround(root, selectedId) && selectedId !== root.id && isFreeChild(selectedId) && nodeElement(doc, selectedId)?.contains(target)) moveId = selectedId;
         if (!moveId && isFreeChild(pressed)) moveId = pressed;
         if (!moveId) return;
         event.preventDefault();
@@ -849,8 +958,14 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
         const location = locate(moveId);
         if (!frameEl || !location) return;
         const frame = frameGeometry(frameEl);
-        const start = layoutBox(element, frame, rotationOf(location.node));
-        if (moveId !== selectedId) latest.current.onSelect(moveId, null);
+        const start = startBox(element, frame, location.node);
+        const group = member
+          ? together.filter((id) => id !== member).flatMap((id) => {
+              const item = nodeElement(doc, id);
+              return item && item.parentElement === element.parentElement ? [{ id, element: item, start: startBox(item, frame, locate(id)?.node) }] : [];
+            })
+          : [];
+        if (!member && moveId !== selectedId) latest.current.onSelect(moveId, null);
         interactionRef.current = {
           kind: "move",
           id: moveId,
@@ -858,9 +973,10 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
           frame,
           start,
           pointer: pointerIn(event, frame),
-          targets: snapTargets(frame, siblingBounds(element, frame)),
+          targets: snapTargets(frame, childBounds(frameEl, frame, [element, ...group.map((item) => item.element)])),
           moved: false,
           last: start,
+          group,
         };
         element.setPointerCapture?.(event.pointerId);
       },
@@ -876,10 +992,21 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
         if (activeTool !== "select") return;
         const node = (event.target as HTMLElement | null)?.closest<HTMLElement>("[data-lm-node]");
         const id = node ? handledId(node.dataset.lmNode!) : null;
-        if (id !== hoverRef.current) {
+        if (id !== hoverRef.current || altRef.current !== event.altKey) {
+          altRef.current = event.altKey;
           hoverRef.current = id;
           overlays();
         }
+        return;
+      }
+      altRef.current = event.altKey;
+      if (interaction.kind === "marquee") {
+        interaction.current = { x: event.clientX, y: event.clientY };
+        const drawn = dragRect(interaction.start, interaction.current);
+        const draw = overlay.querySelector<HTMLDivElement>(".draw")!;
+        place(draw, { left: drawn.x, top: drawn.y, width: drawn.w, height: drawn.h });
+        draw.style.borderRadius = "0";
+        draw.style.clipPath = draw.style.transform = "none";
         return;
       }
       const snapOff = event.ctrlKey || event.metaKey;
@@ -934,6 +1061,7 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
         if (!interaction.moved) {
           interaction.moved = true;
           interaction.element.style.pointerEvents = "none";
+          interaction.group.forEach((item) => (item.element.style.pointerEvents = "none"));
         }
         let mx = dx;
         let my = dy;
@@ -943,12 +1071,15 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
         }
         next = { ...interaction.start, x: interaction.start.x + mx, y: interaction.start.y + my };
         if (!snapOff) {
-          const snap = snapBounds(boundsOf(next), interaction.targets, threshold);
+          const snap = snapBounds(groupBounds(interaction, next), interaction.targets, threshold);
           next = { ...next, x: next.x + snap.dx, y: next.y + snap.dy };
           guideX = snap.guideX;
           guideY = snap.guideY;
         }
-        const into = holderOf(holders(doc, latest.current.screen.root, interaction.id), docRect(interaction.frame, next), latest.current.screen.root);
+        // Whole pixels, except along an axis that did not move or lines up with something.
+        if (mx && guideX === null) next.x = Math.round(next.x);
+        if (my && guideY === null) next.y = Math.round(next.y);
+        const into = holderOf(holders(doc, latest.current.screen.root, [interaction.id, ...interaction.group.map((item) => item.id)]), docRect(interaction.frame, next, interaction), latest.current.screen.root);
         const parentId = locate(interaction.id)?.parent?.id;
         indicator(into && into.frame.id !== parentId ? rectOf(into.element) : null, null);
         showMeasure(`X ${Math.round(next.x)}  Y ${Math.round(next.y)}`, { x: interaction.frame.x + next.x + next.w / 2, y: interaction.frame.y + next.y + next.h + 8 / z });
@@ -978,6 +1109,12 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
             guideY = snapY.guideY;
           }
         }
+        if (interaction.start.rotation === 0 && !keepRatio) {
+          const [hx, hy] = HANDLE_DIRECTIONS[interaction.handle];
+          const edges = boundsOf(next);
+          if (hx && guideX === null) next = { ...next, x: hx < 0 || event.altKey ? Math.round(edges.left) : next.x, w: (hx > 0 || event.altKey ? Math.round(edges.right) : edges.right) - (hx < 0 || event.altKey ? Math.round(edges.left) : edges.left) };
+          if (hy && guideY === null) next = { ...next, y: hy < 0 || event.altKey ? Math.round(edges.top) : next.y, h: (hy > 0 || event.altKey ? Math.round(edges.bottom) : edges.bottom) - (hy < 0 || event.altKey ? Math.round(edges.top) : edges.top) };
+        }
         showMeasure(`${Math.round(next.w)} × ${Math.round(next.h)}`, { x: interaction.frame.x + next.x + next.w / 2, y: interaction.frame.y + next.y + next.h + 8 / z });
       } else {
         const rotation = rotateBox(interaction.start, interaction.pointer, pointer, event.shiftKey);
@@ -986,6 +1123,9 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
       }
       interaction.last = next;
       applyBox(interaction.element, next, node);
+      if (interaction.kind === "move") {
+        for (const item of interaction.group) applyBox(item.element, { ...item.start, x: item.start.x + next.x - interaction.start.x, y: item.start.y + next.y - interaction.start.y }, locate(item.id)?.node);
+      }
       const content = interaction.kind === "resize" && isWaku(node) ? contentOf(node) : null;
       if (interaction.kind === "resize" && content?.kind === "module" && content.box?.scaleWithSize) {
         const inner = nodeElement(doc, content.id)?.firstElementChild as HTMLElement | null | undefined;
@@ -1006,6 +1146,20 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
       indicator(null, null);
       overlay.querySelector<HTMLDivElement>(".draw")!.style.display = "none";
       const commit = latest.current.onTransform;
+      if (interaction.kind === "marquee") {
+        const { start, current, add } = interaction;
+        if (event.type === "pointercancel" || Math.hypot(current.x - start.x, current.y - start.y) < 3 / latest.current.zoom) return overlays();
+        suppressClickRef.current = true;
+        const area = boundsOf(dragRect(start, current));
+        const hit = latest.current.screen.root.children.filter((child) => {
+          const element = child.hidden ? null : nodeElement(doc, child.id);
+          if (!element) return false;
+          const rect = rectOf(element);
+          return rect.left < area.right && rect.left + rect.width > area.left && rect.top < area.bottom && rect.top + rect.height > area.top;
+        });
+        latest.current.onSelectMany(hit.map((child) => child.id), add);
+        return overlays();
+      }
       if (interaction.kind === "draw") {
         suppressClickRef.current = true;
         if (event.type === "pointercancel") return overlays();
@@ -1029,11 +1183,12 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
       const location = locate(interaction.id);
       const node = location?.node;
       if (interaction.kind === "move") {
+        interaction.group.forEach((item) => (item.element.style.pointerEvents = ""));
         if (!interaction.moved) return overlays();
         suppressClickRef.current = true;
         const { root } = latest.current.screen;
         let last = interaction.last;
-        const into = holderOf(holders(doc, root, interaction.id), docRect(interaction.frame, last), root);
+        const into = holderOf(holders(doc, root, [interaction.id, ...interaction.group.map((item) => item.id)]), docRect(interaction.frame, last, interaction), root);
         if (into?.frame.id === root.id) {
           // Never lose something outside the page: a corner always stays in reach.
           const page = frameGeometry(into.element);
@@ -1041,6 +1196,17 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
           const left = Math.min(page.x + page.w - edge, Math.max(page.x + edge - last.w, interaction.frame.x + last.x));
           const top = Math.min(page.y + page.h - edge, Math.max(page.y + edge - last.h, interaction.frame.y + last.y));
           last = { ...last, x: left - interaction.frame.x, y: top - interaction.frame.y };
+        }
+        if (interaction.group.length && location?.parent) {
+          const stays = !into || into.frame.id === location.parent.id;
+          const geometry = stays ? interaction.frame : frameGeometry(into.element);
+          const by = { x: last.x - interaction.start.x + interaction.frame.x - geometry.x, y: last.y - interaction.start.y + interaction.frame.y - geometry.y };
+          latest.current.onMoveMany({
+            parentId: stays ? location.parent.id : into.frame.id,
+            frame: { w: geometry.w, h: geometry.h },
+            boxes: [{ id: interaction.id, start: interaction.start }, ...interaction.group].map(({ id, start }) => ({ id, box: { ...start, x: start.x + by.x, y: start.y + by.y } })),
+          });
+          return;
         }
         if (into && location?.parent && into.frame.id !== location.parent.id) {
           // Now (or no longer) inside another waku: same place on the page, new owner.
@@ -1095,6 +1261,9 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
         if (latest.current.tool !== "select") return;
         const target = under(event);
         if (target?.closest("[data-handle]")) return;
+        const { others, id: first } = latest.current.selection;
+        const member = others?.length ? [first!, ...others].find((id) => nodeElement(doc, id)?.contains(target)) : undefined;
+        if (member) return latest.current.onKeyObject(member);
         const inner = target?.closest<HTMLElement>("[data-lm-el]");
         if (inner) {
           const [id, path] = inner.dataset.lmEl!.split(":");
@@ -1142,6 +1311,13 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
       overlays();
     });
     doc.addEventListener("keydown", (event) => {
+      if (event.key === "Alt" && latest.current.selection.id && latest.current.tool === "select") {
+        // Alone, Alt would open the window menu on Windows.
+        event.preventDefault();
+        altRef.current = true;
+        overlays();
+        return;
+      }
       // Enter on a selected text shape starts editing it (like Figma).
       const { selection: current, tool: activeTool } = latest.current;
       if (activeTool === "pen" && penRef.current.length && !event.isComposing) {
@@ -1164,6 +1340,16 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
         }
       }
       latest.current.onKeyDown(event);
+    });
+    doc.addEventListener("keyup", (event) => {
+      if (event.key !== "Alt" || !altRef.current) return;
+      event.preventDefault();
+      altRef.current = false;
+      overlays();
+    });
+    doc.defaultView?.addEventListener("blur", () => {
+      altRef.current = false;
+      overlays();
     });
     doc.addEventListener(
       "wheel",
@@ -1300,7 +1486,7 @@ export const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref
 
   useEffect(() => {
     overlays();
-  }, [selection, overlays]);
+  }, [selection, props.showGaps, overlays]);
 
   useEffect(() => {
     if (!editRequest) return;

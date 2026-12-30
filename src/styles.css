@@ -458,3 +458,6 @@ html[data-platform="macos"] .topbar { padding-left: 82px; }
 .shape-menu { position: absolute; left: 46px; bottom: 0; width: 250px; padding: 10px 10px 1px; border: 1px solid #d5d9d5; border-radius: 9px; background: #fbfcfa; box-shadow: 0 4px 14px rgba(30, 38, 32, .12); }
 .shape-menu .mask-grid button { width: auto; height: auto; }
 .issue-banner.convert { border-color: #c3caf9; background: #f3f5ff; color: #2f3fb0; }
+.zoom-control .gap-toggle { display: flex; align-items: center; gap: 4px; width: auto; margin-right: 4px; padding: 0 8px; font-size: 11px; }
+.zoom-control .gap-toggle.active { background: #fde8f3; color: #b81571; }
+.icon-row button:disabled { opacity: .35; }
