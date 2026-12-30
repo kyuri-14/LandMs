@@ -11,28 +11,22 @@ import {
   ChevronRight,
   Circle,
   CircleHelp,
-  Columns3,
   Copyright,
   Eye,
   EyeOff,
   FileInput,
-  Frame,
   GalleryHorizontal,
   GripVertical,
   Heading,
   Image as ImageIcon,
   LayoutGrid,
   LayoutTemplate,
-  SquareDashedMousePointer,
   Menu,
   Minus,
   MousePointerClick,
   MoveVertical,
   Navigation,
   PackagePlus,
-  PanelBottom,
-  PanelTop,
-  Rows3,
   Search,
   Share2,
   Slash,
@@ -42,19 +36,18 @@ import {
   TextCursorInput,
   Trash2,
   Type,
-  WrapText,
   Move,
 } from "lucide-react";
 import { useMemo, useState, type MutableRefObject } from "react";
 import { builtinModules, categoryLabels, type ModuleCategory } from "../core/builtins";
 import { countElements } from "../core/foling";
 import { isFree } from "../core/layout";
-import { framePresets, type FramePreset } from "../core/project";
-import { shapeLabels } from "../core/shapes";
-import { findNode, isDescendant } from "../core/tree";
-import type { FrameNode, LayoutNode, Project, Screen, ShapeKind } from "../core/types";
+import { masks } from "../core/masks";
+import { findNode, isDescendant, isPlainFrame } from "../core/tree";
+import type { FrameNode, LayoutNode, MaskKind, Project, Screen, ShapeKind } from "../core/types";
 import type { DragPayload, DropTarget } from "./Canvas";
-import type { Selection } from "./store";
+import { contentOf, innerNodes, isWaku } from "../core/waku";
+import { MaskSwatch } from "./LayoutDialogs";
 
 export const moduleIcons: Record<string, typeof Box> = {
   sparkles: Sparkles,
@@ -75,17 +68,6 @@ export const moduleIcons: Record<string, typeof Box> = {
   minus: Minus,
 };
 
-const frameIcons: Record<FramePreset, typeof Box> = {
-  row: Columns3,
-  column: Rows3,
-  header: PanelTop,
-  main: Frame,
-  section: Frame,
-  footer: PanelBottom,
-  grid: WrapText,
-  free: Move,
-};
-
 export const shapeIcons: Record<ShapeKind, typeof Box> = {
   rect: Square,
   ellipse: Circle,
@@ -94,22 +76,14 @@ export const shapeIcons: Record<ShapeKind, typeof Box> = {
   image: ImageIcon,
 };
 
-const shapeDescriptions: Record<ShapeKind, string> = {
-  rect: "塗り・線・角丸",
-  ellipse: "円・楕円",
-  line: "線の太さと角度",
-  text: "自由な位置の文字",
-  image: "写真・イラスト",
-};
-
 type LibraryProps = {
   project: Project;
   drag: MutableRefObject<DragPayload | null>;
+  /** Name of the selected waku: a clicked module goes into it. */
+  target: string | null;
   onOpenTemplates: () => void;
-  onDrawRegions: () => void;
+  onDrawShape: (shape: MaskKind) => void;
   onAddModule: (name: string) => void;
-  onAddFrame: (preset: FramePreset) => void;
-  onAddShape: (kind: ShapeKind) => void;
   onImport: () => void;
   onRemoveImported: (name: string) => void;
 };
@@ -120,7 +94,7 @@ function startDrag(event: React.DragEvent, drag: MutableRefObject<DragPayload | 
   event.dataTransfer.effectAllowed = "copyMove";
 }
 
-export function Library({ project, drag, onOpenTemplates, onDrawRegions, onAddModule, onAddFrame, onAddShape, onImport, onRemoveImported }: LibraryProps) {
+export function Library({ project, drag, target, onOpenTemplates, onDrawShape, onAddModule, onImport, onRemoveImported }: LibraryProps) {
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
   const matches = (text: string) => !q || text.toLowerCase().includes(q);
@@ -136,83 +110,42 @@ export function Library({ project, drag, onOpenTemplates, onDrawRegions, onAddMo
 
       {!q && (
         <>
-          <button className="template-entry" onClick={onDrawRegions}>
-            <SquareDashedMousePointer size={18} strokeWidth={1.6} />
-            <span>
-              <strong>自分で区切る</strong>
-              <small>区画を描いて、合うモジュールを入れる</small>
-            </span>
-          </button>
-          <button className="template-entry light" onClick={onOpenTemplates}>
-            <LayoutTemplate size={18} strokeWidth={1.6} />
-            <span>
-              <strong>レイアウトから選ぶ</strong>
-              <small>ひな形・自分で保存したもの</small>
-            </span>
-          </button>
+          <p className={`library-target ${target ? "ready" : ""}`}>
+            {target ? (
+              <>
+                押したモジュールは「<strong>{target}</strong>」に入ります
+              </>
+            ) : (
+              <>枠を選んでから押すと、その枠に入ります。選んでいなければ、新しい枠を作って入れます。</>
+            )}
+          </p>
+          <h3 className="library-heading">
+            <span>枠の形</span>
+            <button className="link-button" onClick={onOpenTemplates}>
+              <LayoutTemplate size={13} />
+              レイアウト
+            </button>
+          </h3>
+          <div className="mask-grid">
+            {masks.map((mask) => (
+              <button
+                key={mask.kind}
+                draggable
+                onDragStart={(event) => startDrag(event, drag, { kind: "waku", shape: mask.kind })}
+                onDragEnd={() => (drag.current = null)}
+                onClick={() => onDrawShape(mask.kind)}
+                title={`${mask.label}の枠を描く（ドラッグして置くこともできます）`}
+                aria-label={`${mask.label}の枠を描く`}
+              >
+                <MaskSwatch kind={mask.kind} />
+              </button>
+            ))}
+          </div>
         </>
       )}
 
-      <h3 className="library-heading">
-        <span>枠</span>
-        <small>flex で並べる / 自由に置く</small>
-      </h3>
-      <div className="module-grid">
-        {framePresets
-          .filter((preset) => matches(`${preset.label}${preset.description}`))
-          .map((preset) => {
-            const Icon = frameIcons[preset.preset];
-            return (
-              <button
-                key={preset.preset}
-                className="module-card frame-card"
-                draggable
-                onDragStart={(event) => startDrag(event, drag, { kind: "frame", preset: preset.preset })}
-                onDragEnd={() => (drag.current = null)}
-                onClick={() => onAddFrame(preset.preset)}
-                title={preset.description}
-              >
-                <span className="module-icon">
-                  <Icon size={17} strokeWidth={1.6} />
-                </span>
-                <strong>{preset.label}</strong>
-                <small>{preset.description}</small>
-              </button>
-            );
-          })}
-      </div>
-
-      <h3 className="library-heading">
-        <span>図形・文字</span>
-        <small>ツールでも描けます</small>
-      </h3>
-      <div className="module-grid">
-        {(Object.keys(shapeLabels) as ShapeKind[])
-          .filter((kind) => matches(`${shapeLabels[kind]}${shapeDescriptions[kind]}`))
-          .map((kind) => {
-            const Icon = shapeIcons[kind];
-            return (
-              <button
-                key={kind}
-                className="module-card shape-card"
-                draggable={kind !== "image"}
-                onDragStart={(event) => startDrag(event, drag, { kind: "shape", shape: kind })}
-                onDragEnd={() => (drag.current = null)}
-                onClick={() => onAddShape(kind)}
-                title={shapeDescriptions[kind]}
-              >
-                <span className="module-icon">
-                  <Icon size={17} strokeWidth={1.6} />
-                </span>
-                <strong>{shapeLabels[kind]}</strong>
-                <small>{shapeDescriptions[kind]}</small>
-              </button>
-            );
-          })}
-      </div>
-
       {categories.map((category) => {
-        const modules = builtinModules.filter((module) => module.category === category && matches(`${module.label}${module.description}${module.def.name}`));
+        const modules = builtinModules.filter((module) => module.def.name !== "spacer" && module.category === category && matches(`${module.label}${module.description}${module.def.name}`));
         if (!modules.length) return null;
         return (
           <div key={category}>
@@ -272,7 +205,7 @@ export function Library({ project, drag, onOpenTemplates, onDrawRegions, onAddMo
         </div>
       ) : (
         <p className="panel-tip">
-          FolingのモジュールYAML（<code>modules/*.yaml</code>）を読み込むと、ここから配置できます。
+          FolingのモジュールYAML（<code>modules/*.yaml</code>）を読み込むと、ここから枠に入れられます。
         </p>
       )}
     </div>
@@ -283,7 +216,8 @@ export function Library({ project, drag, onOpenTemplates, onDrawRegions, onAddMo
 
 type LayersProps = {
   screen: Screen;
-  selection: Selection;
+  /** Selected node (never the content of a waku: that belongs to it). */
+  selected: string | null;
   drag: MutableRefObject<DragPayload | null>;
   onSelect: (id: string) => void;
   onToggleHidden: (id: string) => void;
@@ -293,35 +227,40 @@ type LayersProps = {
 
 type DropHint = { id: string; position: "before" | "after" | "inside" } | null;
 
-export function Layers({ screen, selection, drag, onSelect, onToggleHidden, onRename, onDrop }: LayersProps) {
+export function Layers({ screen, selected, drag, onSelect, onToggleHidden, onRename, onDrop }: LayersProps) {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<string | null>(null);
   const [hint, setHint] = useState<DropHint>(null);
   const ancestors = useMemo(() => {
     const set = new Set<string>();
-    if (!selection.id) return set;
-    let location = findNode(screen.root, selection.id);
+    if (!selected) return set;
+    let location = findNode(screen.root, selected);
     while (location?.parent) {
       set.add(location.parent.id);
       location = findNode(screen.root, location.parent.id);
     }
     return set;
-  }, [screen.root, selection.id]);
+  }, [screen.root, selected]);
 
   const resolveDrop = (node: LayoutNode, position: "before" | "after" | "inside"): DropTarget | null => {
     if (position === "inside" && node.kind === "frame") return { parentId: node.id, index: node.children.length };
     const location = findNode(screen.root, node.id);
     if (!location?.parent) return node.kind === "frame" ? { parentId: node.id, index: node.children.length } : null;
-    return { parentId: location.parent.id, index: location.index + (position === "after" ? 1 : 0) };
+    return { parentId: location.parent.id, index: location.index + ((position === "after") !== isFree(location.parent) ? 1 : 0) };
   };
+
+  /** Front first, like the layer panels of drawing programs; the content of a waku is shown on its own row. */
+  const rowsOf = (frame: FrameNode): LayoutNode[] => (isFree(frame) ? [...innerNodes(frame)].reverse() : frame.children);
 
   const row = (node: LayoutNode, depth: number): React.ReactNode => {
     const isRoot = node.id === screen.root.id;
     const isFrame = node.kind === "frame";
     const open = isFrame && (!collapsed.has(node.id) || ancestors.has(node.id));
     const Icon = isFrame
-      ? (node as FrameNode).slot
-        ? SquareDashed
+      ? isWaku(node)
+        ? contentOf(node)
+          ? Box
+          : SquareDashed
         : isFree(node as FrameNode)
         ? Move
         : (node as FrameNode).layout.direction.startsWith("row")
@@ -334,7 +273,7 @@ export function Layers({ screen, selection, drag, onSelect, onToggleHidden, onRe
     return (
       <div key={node.id} className="layer-group">
         <div
-          className={`layer-row ${selection.id === node.id ? "selected" : ""} ${node.hidden ? "is-hidden" : ""} ${hintClass}`}
+          className={`layer-row ${selected === node.id ? "selected" : ""} ${node.hidden ? "is-hidden" : ""} ${hintClass}`}
           style={{ paddingLeft: 6 + depth * 14 }}
           draggable={!isRoot}
           onClick={() => onSelect(node.id)}
@@ -369,7 +308,7 @@ export function Layers({ screen, selection, drag, onSelect, onToggleHidden, onRe
             if (payload && target) onDrop(target, payload);
           }}
         >
-          {isFrame && !isRoot ? (
+          {isFrame && !isRoot && rowsOf(node as FrameNode).length ? (
             <button
               className="layer-caret"
               onClick={(event) => {
@@ -406,7 +345,7 @@ export function Layers({ screen, selection, drag, onSelect, onToggleHidden, onRe
           ) : (
             <span className="layer-name">{node.name}</span>
           )}
-          {node.kind === "frame" && <small className="layer-tag">{isRoot ? `${screen.canvasWidth}px` : node.slot ? "空き" : isFree(node) ? "自由" : node.tag}</small>}
+          {node.kind === "frame" && <small className="layer-tag">{isRoot ? `${screen.canvasWidth}px` : isWaku(node) ? contentOf(node)?.name ?? (node.children.length || !isPlainFrame(node) ? "" : "空") : node.tag}</small>}
           {!isRoot && (
             <button
               className="layer-eye"
@@ -420,7 +359,7 @@ export function Layers({ screen, selection, drag, onSelect, onToggleHidden, onRe
             </button>
           )}
         </div>
-        {isFrame && open && (node as FrameNode).children.map((child) => row(child, depth + 1))}
+        {isFrame && open && rowsOf(node as FrameNode).map((child) => row(child, depth + 1))}
       </div>
     );
   };
@@ -428,7 +367,7 @@ export function Layers({ screen, selection, drag, onSelect, onToggleHidden, onRe
   return (
     <div className="layers">
       {row(screen.root, 0)}
-      <p className="panel-tip">ドラッグで並べ替え・入れ替え。ダブルクリックで名前を変更できます。</p>
+      <p className="panel-tip">上にあるものほど手前に重なります。ドラッグで重なり順を変えたり、ほかの枠の中へ移したりできます。ダブルクリックで名前を変えられます。</p>
     </div>
   );
 }

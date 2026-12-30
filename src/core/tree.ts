@@ -138,9 +138,14 @@ export function cloneWithNewIds<T extends LayoutNode>(node: T): T {
   return copy;
 }
 
-/** Template regions that nothing has been put into yet. */
+/** Nothing of the frame itself is visible: no colour, no border. */
+export function isPlainFrame(frame: FrameNode): boolean {
+  return (!frame.style.background || frame.style.background === "transparent") && !frame.style.borderWidth;
+}
+
+/** Waku that nothing has been put into and that show nothing themselves. */
 export function countEmptySlots(project: Project): number {
-  const visit = (frame: FrameNode): number => frame.children.reduce((sum, child) => sum + (child.kind === "frame" && !child.hidden ? (child.slot ? 1 : 0) + visit(child) : 0), 0);
+  const visit = (frame: FrameNode): number => frame.children.reduce((sum, child) => sum + (child.kind === "frame" && !child.hidden ? (child.slot && !child.children.length && isPlainFrame(child) ? 1 : 0) + visit(child) : 0), 0);
   return project.screens.reduce((sum, screen) => sum + visit(screen.root), 0);
 }
 

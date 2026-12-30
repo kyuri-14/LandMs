@@ -4,7 +4,7 @@
 // (border-radius or clip-path) in percentages, so an outline follows its box
 // at any size.
 
-import type { FolingModuleDef, FolingSnapshot, MaskKind, ModuleBox } from "./types";
+import type { FolingModuleDef, FolingSnapshot, MaskKind, ModuleBox, SlotSettings } from "./types";
 
 export type Mask = {
   kind: MaskKind;
@@ -43,8 +43,70 @@ export const masks: Mask[] = [
   },
 ];
 
-export const maskKinds = masks.map((mask) => mask.kind);
-export const maskByKind = Object.fromEntries(masks.map((mask) => [mask.kind, mask])) as Record<MaskKind, Mask>;
+/** Every outline that can be stored; "custom" is drawn, not picked from the list. */
+export const maskKinds: MaskKind[] = [...masks.map((mask) => mask.kind), "custom"];
+export const maskByKind = {
+  ...(Object.fromEntries(masks.map((mask) => [mask.kind, mask])) as Record<Exclude<MaskKind, "custom">, Mask>),
+  custom: { kind: "custom", label: "自由な形", css: [], inset: [0, 0, 0, 0], clip: true },
+} satisfies Record<MaskKind, Mask> as Record<MaskKind, Mask>;
+
+type Points = Array<[number, number]>;
+
+const short = (value: number) => String(Math.round(value * 100) / 100);
+
+function inside(points: Points, x: number, y: number): boolean {
+  let hit = false;
+  for (let i = 0, j = points.length - 1; i < points.length; j = i, i += 1) {
+    const [xi, yi] = points[i];
+    const [xj, yj] = points[j];
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) hit = !hit;
+  }
+  return hit;
+}
+
+/** Largest box (same proportions as the outline's own box) that fits in a drawn outline, as an inset in %. */
+function drawnInset(points: Points): Mask["inset"] {
+  let best: { x: number; y: number; half: number } = { x: 50, y: 50, half: 0 };
+  const fits = (x: number, y: number, half: number) => {
+    for (let step = 0; step <= 8; step += 1) {
+      const t = -half + (step / 8) * half * 2;
+      if (!inside(points, x + t, y - half) || !inside(points, x + t, y + half) || !inside(points, x - half, y + t) || !inside(points, x + half, y + t)) return false;
+    }
+    return true;
+  };
+  for (let x = 10; x <= 90; x += 5) {
+    for (let y = 10; y <= 90; y += 5) {
+      if (!fits(x, y, best.half + 0.5)) continue;
+      let half = best.half + 0.5;
+      while (half < 50 && fits(x, y, half + 0.5)) half += 0.5;
+      best = { x, y, half };
+    }
+  }
+  if (!best.half) return [25, 25, 25, 25];
+  const { x, y, half } = best;
+  return [y - half, 100 - x - half, 100 - y - half, x - half].map((value) => Math.max(0, Math.round(value * 10) / 10)) as Mask["inset"];
+}
+
+const drawn = new Map<string, Mask>();
+
+/** The outline of a waku, whether picked or drawn. */
+export function outlineOf(slot: SlotSettings): Mask {
+  if (slot.shape !== "custom") return maskByKind[slot.shape];
+  const points = slot.points ?? [];
+  if (points.length < 3) return maskByKind.none;
+  const css = `clip-path: polygon(${points.map(([x, y]) => `${short(x)}% ${short(y)}%`).join(", ")});`;
+  let mask = drawn.get(css);
+  if (!mask) {
+    mask = { ...maskByKind.custom, css: [css], inset: drawnInset(points) };
+    if (drawn.size > 200) drawn.clear();
+    drawn.set(css, mask);
+  }
+  return mask;
+}
+
+export function outlineDeclarations(slot: SlotSettings): string[] {
+  return slot.shape === "custom" ? outlineOf(slot).css : maskDeclarations(slot.shape, slot.radius);
+}
 
 export function maskDeclarations(kind: MaskKind | undefined, cornerRadius = 0): string[] {
   if (!kind || kind === "none") return [];
@@ -53,8 +115,8 @@ export function maskDeclarations(kind: MaskKind | undefined, cornerRadius = 0): 
 }
 
 /** The part of a w × h box where content is safe from being cut off. */
-export function safeArea(kind: MaskKind, w: number, h: number): { w: number; h: number } {
-  const [top, right, bottom, left] = maskByKind[kind].inset;
+export function safeArea(slot: SlotSettings, w: number, h: number): { w: number; h: number } {
+  const [top, right, bottom, left] = outlineOf(slot).inset;
   return { w: (w * (100 - left - right)) / 100, h: (h * (100 - top - bottom)) / 100 };
 }
 

@@ -3,18 +3,17 @@ import { describe, expect, test } from "vitest";
 import { createBookProject, insertPage, movePage, resizePages } from "../src/core/book";
 import { builtinByName } from "../src/core/builtins";
 import { epubFiles } from "../src/core/epub";
-import { createModuleInstance, createStarterProject, registerUsedBuiltins } from "../src/core/project";
+import { createStarterProject, registerUsedBuiltins } from "../src/core/project";
 import { parseProject, serializeProject } from "../src/core/projectFile";
 import { createShape } from "../src/core/shapes";
 import { layoutTemplates, templateSlots } from "../src/core/templates";
 import type { LayoutNode, Project } from "../src/core/types";
 import { buildWeb } from "../src/core/web";
-import { fillSlot } from "../src/editor/placementOps";
+import { fillWithModule } from "../src/core/waku";
 import { packEpub } from "../src/platform";
 
 const date = new Date("2026-01-02T03:04:05.678Z");
 const slots = templateSlots(layoutTemplates.find((item) => item.id === "cover")!, 768, 1024);
-const module = (name: string) => createModuleInstance(builtinByName[name].def);
 
 function book(pages: LayoutNode[][]): Project {
   let project = createBookProject({ w: 768, h: 1024 }, "rtl", "本 <A> & B");
@@ -47,7 +46,7 @@ describe("pages", () => {
   });
 
   test("book settings survive saving; sites stay sites", () => {
-    const project = book([[fillSlot(slots[0], module("heading"))]]);
+    const project = book([[fillWithModule(slots[0], builtinByName.heading.def)]]);
     expect(parseProject(serializeProject(project))).toEqual(project);
     expect(parseProject(serializeProject(createStarterProject())).book).toBeUndefined();
   });
@@ -55,7 +54,7 @@ describe("pages", () => {
 
 describe("EPUB", () => {
   test("package lists every file once and every page in order", () => {
-    const { files, get } = read(book([[fillSlot(slots[1], module("carousel"))], [fillSlot(slots[1], module("form"))]]));
+    const { files, get } = read(book([[fillWithModule(slots[1], builtinByName.carousel.def)], [fillWithModule(slots[1], builtinByName.form.def)]]));
     expect(files[0]).toEqual({ path: "mimetype", content: "application/epub+zip" });
     const opf = get("OEBPS/content.opf");
     expect(opf).toContain("<dc:title>本 &lt;A&gt; &amp; B</dc:title>");
@@ -70,7 +69,7 @@ describe("EPUB", () => {
   });
 
   test("pages are well-formed XHTML with local pictures", () => {
-    const { get, warnings } = read(book([[fillSlot(slots[1], module("carousel"))]]));
+    const { get, warnings } = read(book([[fillWithModule(slots[1], builtinByName.carousel.def)]]));
     const page = get("OEBPS/pages/page-001.xhtml");
     expect(page).toContain('content="width=768, height=1024"');
     expect(page).toMatch(/<img [^>]*src="\.\.\/images\/embedded-1\.svg"[^>]* \/>/);

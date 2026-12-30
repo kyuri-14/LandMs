@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Layout templates: a page or section divided into empty regions ("slots").
-// Each region is a freely placed frame, so it can still be moved, resized and
-// reshaped before or after a module is put into it.
+// Layout templates: ready-made arrangements of empty waku (core/waku.ts) for a
+// page or for the inside of a waku. Once placed they are ordinary waku.
 
-import { px, isFree } from "./layout";
-import { createFrame } from "./project";
-import type { FolingModuleDef, FrameNode, MaskKind, Placement, SlotSettings } from "./types";
+import { px } from "./layout";
+import { createWaku } from "./waku";
+import type { FolingModuleDef, FrameNode, MaskKind, SlotSettings } from "./types";
 
 export type Cell = {
   name: string;
@@ -149,32 +148,17 @@ export function templateRegions(template: LayoutTemplate, w: number, h: number):
   });
 }
 
-/** An empty region: a dashed box in the editor, nothing in the exported page. */
-export function createSlot(region: Region, frame: { w: number; h: number }, constraints: Pick<Placement, "horizontal" | "vertical"> = { horizontal: "scale", vertical: "scale" }): FrameNode {
-  const base = createFrame("column");
-  return {
-    ...base,
-    name: region.name,
-    layout: { ...base.layout, gap: 0 },
-    width: { mode: "fixed", value: region.w },
-    height: { mode: "fixed", value: region.h },
-    slot: region.slot,
-    place: { x: region.x, y: region.y, w: region.w, h: region.h, rotation: 0, flipX: false, flipY: false, pw: frame.w, ph: frame.h, ...constraints, ...(region.slot.shape === "ellipse" ? { keepRatio: true } : {}) },
-  };
+/** An empty waku in place of a region. */
+export function createSlot(region: Region, frame: { w: number; h: number }, onPage = true): FrameNode {
+  return createWaku(region.name, region, frame, { ...region.slot }, onPage);
 }
 
-export function templateSlots(template: LayoutTemplate, w: number, h: number): FrameNode[] {
-  return templateRegions(template, w, h).map((region) => createSlot(region, { w, h }));
+export function templateSlots(template: LayoutTemplate, w: number, h: number, onPage = true): FrameNode[] {
+  return templateRegions(template, w, h).map((region) => createSlot(region, { w, h }, onPage));
 }
 
 export function regionCount(template: LayoutTemplate): number {
   return template.drawn?.regions.length ?? template.cells.length;
-}
-
-/** A free frame of the given size divided by a template. */
-export function createTemplateFrame(template: LayoutTemplate, w: number, h: number): FrameNode {
-  const frame = createFrame("free", { name: template.label, height: { mode: "fixed", value: Math.round(h) }, children: templateSlots(template, w, h) });
-  return frame;
 }
 
 /** Templates that suit a w × h area first. */
@@ -182,10 +166,6 @@ export function templatesFor(w: number, h: number): LayoutTemplate[] {
   const orientation = h > w ? "portrait" : "landscape";
   const rank = (template: LayoutTemplate) => (template.orientation === orientation ? 0 : template.orientation === "any" ? 1 : 2);
   return [...layoutTemplates].sort((a, b) => rank(a) - rank(b));
-}
-
-export function isEmptyFreeFrame(frame: FrameNode): boolean {
-  return isFree(frame) && frame.children.length === 0;
 }
 
 /** A starting point for making a fitting module in Foling: an empty box of the region's proportions. */
@@ -200,6 +180,6 @@ export function slotStarterModule(name: string, w: number, h: number): FolingMod
       config: { classes: [id] },
       children: [{ name: "01_p", config: { content: `${name}（${width} × ${height}）をここに作る` }, children: [] }],
     },
-    css: `/* LandMs の区画「${name.replace(/\*\//g, "")}」（${px(width)} × ${px(height)}）に合わせたひな形 */\n.${id} { display: flex; flex-direction: column; align-items: center; justify-content: center; width: 100%; height: 100%; min-height: ${height}px; padding: 16px; border: 1px dashed currentColor; }`,
+    css: `/* LandMs の枠「${name.replace(/\*\//g, "")}」（${px(width)} × ${px(height)}）に合わせたひな形 */\n.${id} { display: flex; flex-direction: column; align-items: center; justify-content: center; width: 100%; height: 100%; min-height: ${height}px; padding: 16px; border: 1px dashed currentColor; }`,
   };
 }

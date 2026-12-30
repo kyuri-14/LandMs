@@ -158,6 +158,31 @@ export function snapBounds(bounds: { left: number; top: number; right: number; b
   return { dx: x?.offset ?? 0, dy: y?.offset ?? 0, guideX: x?.line ?? null, guideY: y?.line ?? null };
 }
 
+/** Drop repeated and needless corners of a drawn outline (Ramer–Douglas–Peucker). */
+export function simplifyOutline(points: Point[], tolerance: number): Point[] {
+  const clean = points.filter((point, index) => !index || Math.hypot(point.x - points[index - 1].x, point.y - points[index - 1].y) > tolerance);
+  while (clean.length > 1 && Math.hypot(clean[0].x - clean[clean.length - 1].x, clean[0].y - clean[clean.length - 1].y) <= tolerance) clean.pop();
+  if (clean.length < 4) return clean;
+  const reduce = (list: Point[]): Point[] => {
+    const [a, b] = [list[0], list[list.length - 1]];
+    const length = Math.hypot(b.x - a.x, b.y - a.y);
+    let far = 0;
+    let at = 0;
+    for (let i = 1; i < list.length - 1; i += 1) {
+      const p = list[i];
+      const distance = length ? Math.abs((b.x - a.x) * (a.y - p.y) - (a.x - p.x) * (b.y - a.y)) / length : Math.hypot(p.x - a.x, p.y - a.y);
+      if (distance > far) [far, at] = [distance, i];
+    }
+    return far > tolerance ? [...reduce(list.slice(0, at + 1)).slice(0, -1), ...reduce(list.slice(at))] : [a, b];
+  };
+  // An outline has no ends: cut it at the corner farthest from the first one.
+  let half = 1;
+  clean.forEach((point, index) => {
+    if (Math.hypot(point.x - clean[0].x, point.y - clean[0].y) > Math.hypot(clean[half].x - clean[0].x, clean[half].y - clean[0].y)) half = index;
+  });
+  return [...reduce(clean.slice(0, half + 1)).slice(0, -1), ...reduce([...clean.slice(half), clean[0]]).slice(0, -1)];
+}
+
 /** Snap a single point (the corner of a box being drawn). */
 export function snapPoint(point: Point, targets: SnapTargets | null, threshold: number): { point: Point; guideX: number | null; guideY: number | null } {
   if (!targets) return { point, guideX: null, guideY: null };

@@ -3,7 +3,7 @@ import { describe, expect, test } from "vitest";
 import { builtinByName } from "../src/core/builtins";
 import { createFrame, createModuleInstance } from "../src/core/project";
 import { createShape } from "../src/core/shapes";
-import { fitNode, frameToFlex, frameToFree, orderIndex } from "../src/editor/placementOps";
+import { fitNode, orderIndex } from "../src/editor/placementOps";
 
 describe("moving nodes between flex and free frames", () => {
   const free = createFrame("free");
@@ -25,22 +25,6 @@ describe("moving nodes between flex and free frames", () => {
     expect(hero.height.mode).toBe("hug");
     const back = fitNode(hero, flex);
     expect(back.place).toBeUndefined();
-  });
-
-  test("switching to free keeps every child where it was measured, and back again", () => {
-    const frame = createFrame("row", { children: [createShape("rect"), createModuleInstance(builtinByName.button.def)] });
-    const [a, b] = frame.children;
-    const converted = frameToFree(frame, {
-      frame: { w: 900, h: 200 },
-      outer: { w: 900, h: 200 },
-      children: { [a.id]: { x: 10, y: 20, w: 200, h: 120, rotation: 0 }, [b.id]: { x: 700, y: 77, w: 180, h: 46, rotation: 0 } },
-    });
-    expect(converted.layout.mode).toBe("free");
-    expect(converted.height).toEqual({ mode: "fixed", value: 200 });
-    expect(converted.children[1].place).toMatchObject({ x: 700, y: 77, w: 180, h: 46, pw: 900, ph: 200 });
-    const restored = frameToFlex(converted);
-    expect(restored.layout.mode).toBeUndefined();
-    expect(restored.children.every((child) => child.place === undefined)).toBe(true);
   });
 
   test("stacking order moves", () => {

@@ -26,11 +26,11 @@ export function PageThumb({ code, w, h, width, maxHeight }: { code: PageCode; w:
 
 const SHOWN = 6;
 
-function Candidate({ project, region, item, onPick }: { project: Project; region: RegionSize; item: RatedModule; onPick: (def: FolingModuleDef, scale: number) => void }) {
+function Candidate({ project, region, item, current, onPick }: { project: Project; region: RegionSize; item: RatedModule; current: boolean; onPick: (def: FolingModuleDef, scale: number) => void }) {
   const code = useMemo(() => moduleInRegion(project, item.def, region, item.fit.scale), [project, item, region]);
   const label = builtinByName[item.def.name]?.label ?? item.def.name;
   return (
-    <button className="fit-card" onClick={() => onPick(item.def, item.fit.scale)} title={`「${label}」をこの区画に入れる`}>
+    <button className={`fit-card ${current ? "active" : ""}`} aria-pressed={current} onClick={() => onPick(item.def, item.fit.scale)} title={`「${label}」をこの枠に入れる`}>
       <PageThumb code={code} w={region.w} h={region.h} width={124} maxHeight={96} />
       <strong>{label}</strong>
       <small className={`fit-${item.fit.level}`}>{item.fit.label}</small>
@@ -42,15 +42,18 @@ type Props = {
   project: Project;
   region: RegionSize;
   viewport: number;
+  /** Module that is in the waku now. */
+  current?: string;
   onPick: (def: FolingModuleDef, scale: number) => void;
   onImport: () => void;
   onExportStarter: () => void;
 };
 
-export function ModulePicker({ project, region, viewport, onPick, onImport, onExportStarter }: Props) {
+export function ModulePicker({ project, region, viewport, current, onPick, onImport, onExportStarter }: Props) {
   const { w, h } = region;
-  const { shape, radius } = region.slot;
-  const stable = useMemo<RegionSize>(() => ({ w, h, slot: { shape, radius } }), [w, h, shape, radius]);
+  // The same numbers mean the same region: do not measure again for a new object.
+  const outline = JSON.stringify(region.slot);
+  const stable = useMemo<RegionSize>(() => ({ w, h, slot: JSON.parse(outline) as RegionSize["slot"] }), [w, h, outline]);
   const [query, setQuery] = useState("");
   const [all, setAll] = useState(false);
   const [ranked, setRanked] = useState<RatedModule[] | null>(null);
@@ -85,11 +88,11 @@ export function ModulePicker({ project, region, viewport, onPick, onImport, onEx
         <input value={query} placeholder="モジュールを探す" onChange={(event) => setQuery(event.target.value)} />
       </label>
       {ranked === null ? (
-        <p className="field-help">この区画に合うか確かめています…</p>
+        <p className="field-help">この枠に合うか確かめています…</p>
       ) : (
         <div className="fit-grid">
           {shown.map((item) => (
-            <Candidate key={item.def.name} project={project} region={stable} item={item} onPick={onPick} />
+            <Candidate key={item.def.name} project={project} region={stable} item={item} current={item.def.name === current} onPick={onPick} />
           ))}
         </div>
       )}
@@ -102,7 +105,7 @@ export function ModulePicker({ project, region, viewport, onPick, onImport, onEx
       <div className="picker-foot">
         <p className="field-help">合うものがないときは、Foling で作って読み込めます。</p>
         <div className="button-row">
-          <button className="ghost-button small" onClick={onExportStarter} title="この区画の大きさに合わせた、Foling 用の空のモジュールを書き出します">
+          <button className="ghost-button small" onClick={onExportStarter} title="この枠の大きさに合わせた、Foling 用の空のモジュールを書き出します">
             <PackagePlus size={13} />
             ひな形を書き出す
           </button>

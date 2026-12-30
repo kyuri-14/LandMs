@@ -92,6 +92,9 @@ export type FrameStyle = {
   sticky: boolean;
   /** Hide anything that sticks out of the frame (`overflow: hidden`). */
   clip?: boolean;
+  /** 0–100; missing means 100. */
+  opacity?: number;
+  shadow?: "none" | "soft" | "hard";
 };
 
 // ---------- Free placement ----------
@@ -142,7 +145,9 @@ export type MaskKind =
   | "parallelogram"
   | "trapezoid"
   | "arrow"
-  | "star";
+  | "star"
+  /** Drawn by hand: see `SlotSettings.points`. */
+  | "custom";
 
 /**
  * The box a module is poured into. With a box, the module becomes two
@@ -165,10 +170,17 @@ export type ModuleBox = {
   scale: number;
   /** Dragging the handles scales the content too (Illustrator) instead of re-flowing it. */
   scaleWithSize: boolean;
+  /** Text sized by the window (`vw`) stays that way instead of following the box. */
+  pageText?: boolean;
 };
 
-/** An empty region of a layout template, waiting for a module that fits it. */
-export type SlotSettings = { shape: MaskKind; radius: number };
+/** Outline of a waku (枠). */
+export type SlotSettings = {
+  shape: MaskKind;
+  radius: number;
+  /** Corners of a "custom" outline, in % of the box. */
+  points?: Array<[number, number]>;
+};
 
 export type FrameNode = {
   kind: "frame";
@@ -184,7 +196,7 @@ export type FrameNode = {
   hidden: boolean;
   /** Set when the parent frame is a free frame. */
   place?: Placement;
-  /** Set while the frame is an empty template region. Putting a module there replaces it. */
+  /** Makes the frame a waku (枠): an outline that can hold content and other waku. See core/waku.ts. */
   slot?: SlotSettings;
   children: LayoutNode[];
 };
@@ -204,6 +216,8 @@ export type ModuleNode = {
   place?: Placement;
   /** Missing means the module is drawn as is, without an outline of its own. */
   box?: ModuleBox;
+  /** Fills the waku it is in and belongs to it. */
+  content?: true;
 };
 
 // ---------- Shapes ----------
@@ -264,6 +278,8 @@ export type ShapeNode = {
   /** Makes the whole shape a link when set. */
   href: string;
   hidden: boolean;
+  /** A picture that fills the waku it is in and belongs to it. */
+  content?: true;
 };
 
 export type LayoutNode = FrameNode | ModuleNode | ShapeNode;
